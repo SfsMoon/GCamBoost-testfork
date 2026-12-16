@@ -20,6 +20,11 @@ clean stub round trip with the magenta marker.
   unet_v_sl    v-prediction, SD "scaled_linear" betas (0.00085..0.012)
   unet_v_lin   v-prediction, linear betas (0.0001..0.02)
   unet_eps_sl  epsilon-prediction, scaled_linear
+  unet_v_cos   v-prediction, cosine (squaredcos_cap_v2) schedule
+  unet_v_slz   v-prediction, scaled_linear rescaled to zero terminal SNR
+  unet_v_auto  v-prediction, schedule-free: estimates a, b in
+               x_t = a*z + b*noise from the latent itself (a = <x_t,z>/<z,z>,
+               b = std(x_t - a*z)) and returns v = (a*x_t - z)/b
 
 Usage: python make_stub_pipeline.py OUT_DIR [--k 1.0]
 """
@@ -195,6 +200,50 @@ def main():
     sched = {"sl": ab_poly(np.linspace(0.00085 ** 0.5, 0.012 ** 0.5, 1000) ** 2),
              "lin": ab_poly(np.linspace(0.0001, 0.02, 1000))}
 
+    def cos_betas(s=0.008):
+        f = lambda t: np.cos((t / 1000 + s) / (1 + s) * np.pi / 2) ** 2
+        t = np.arange(1000)
+        return np.minimum(1 - f(t + 1) / f(t), 0.999)
+
+    def zsnr(b):
+        a = np.sqrt(np.cumprod(1 - b))
+        a = (a - a[-1]) * a[0] / (a[0] - a[-1])
+        ab = a ** 2
+        return 1 - np.concatenate([ab[:1], ab[1:] / ab[:-1]])
+
+    # sqrt(alpha_bar) fitted directly (alpha_bar reaches 0 for these, so log
+    # does not work); sqrt(1 - alpha_bar) is derived from it in the graph
+    def sa_poly(betas, deg=9):
+        t = np.arange(1000) / 1000.0
+        y = np.sqrt(np.cumprod(1 - betas))
+        c = np.polyfit(t, y, deg)
+        assert np.abs(np.polyval(c, t) - y).max() < 5e-3, np.abs(np.polyval(c, t) - y).max()
+        return [float(x) for x in c]
+
+    def poly(coef, x):
+        r = tf.zeros_like(x)
+        for c in coef:
+            r = r * x + c
+        return r
+
+    def make_cal2(cs):
+        def u(encoder_hidden_states, sample, timesteps):
+            x = timesteps / 1000.0
+            sa = tf.clip_by_value(poly(cs, x), 0.0, 1.0)
+            s1 = tf.sqrt(tf.maximum(1.0 - sa * sa, 1e-6))
+            xt, x0 = sample[..., 0:8], sample[..., 8:16]
+            return {"output_0": (sa * xt - x0) / s1 + 1e-20 * tf.reduce_mean(encoder_hidden_states)}
+        return u
+
+    def make_auto():
+        def u(encoder_hidden_states, sample, timesteps):
+            xt, z = sample[..., 0:8], sample[..., 8:16]
+            a = tf.reduce_mean(xt * z) / tf.maximum(tf.reduce_mean(z * z), 1e-12)
+            r = xt - a * z
+            b = tf.sqrt(tf.maximum(tf.reduce_mean(r * r), 1e-12))
+            return {"output_0": (a * xt - z) / b + 1e-20 * (tf.reduce_mean(encoder_hidden_states) + timesteps)}
+        return u
+
     def make_cal(coef, pred):
         def u(encoder_hidden_states, sample, timesteps):
             x = timesteps / 1000.0
@@ -213,6 +262,9 @@ def main():
     for name, coef, pred in [("unet_v_sl", sched["sl"], "v"), ("unet_v_lin", sched["lin"], "v"),
                              ("unet_eps_sl", sched["sl"], "eps")]:
         models[name] = patch(convert(make_cal(coef, pred), unet_specs))
+    models["unet_v_cos"] = patch(convert(make_cal2(sa_poly(cos_betas())), unet_specs))
+    models["unet_v_slz"] = patch(convert(make_cal2(sa_poly(zsnr(np.linspace(0.00085 ** 0.5, 0.012 ** 0.5, 1000) ** 2))), unet_specs))
+    models["unet_v_auto"] = patch(convert(make_auto(), unet_specs))
 
     for n, buf in models.items():
         m = S.Model.GetRootAsModel(buf, 0)

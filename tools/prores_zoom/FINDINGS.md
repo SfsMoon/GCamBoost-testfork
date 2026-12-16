@@ -338,3 +338,8 @@ Five TPU models (built for G5) would need G3 replacements. The CPU model, the np
 
 - With the quantized seg stub all three UNet variants finish: `ZoomPlus.c(...) -> tqv`, and the gallery tags the result "Pro Zoom". With `unet_lo` and `unet_hi` the magenta 48x48 marker of our decoder is in the top-left corner of the final 3072x4080 JPEG (the 1024^2 decoder output spans the full width), and the image is saturated colour noise. With `unet_zero` the result is a very soft image of the scene and the marker is absent, so the native side does not simply decode the last UNet output; the scheduler semantics still need a dedicated test.
 - Preview and result stop at 30x (the husky HAL maximum). The software viewfinder crop past that (`tqf`, GL uniform `croppingZoomFactor`, factor `boba_jelly_threshold / zoom`) is created only if `camera.enable_boba_jelly_vfe` is true (P10 sets it; default false). The HAL path uses the experimental request key `REQUEST_POST_PROC_ZOOM_TARGET_ZOOM_RATIO` = min(boba_jelly_level, zoom). `camera.enable_boba_jelly_pd` is also true on P10 but needs PD data husky does not provide.
+
+## Scheduler calibration
+
+- `sample` = concat(x_t [0:8], encoder latent z [8:16]); the UNet output is **v** (v-prediction). With `v = (sqrt(ab)*x_t - z)/sqrt(1-ab)` the photo shows the clean stub round trip with the marker; the epsilon version gives noise.
+- Both the scaled_linear and the linear guess leave the same latent-sized grain (~10% noise). A DDIM simulation says a cosine-type native schedule explains that best. `unet_v_auto` needs no schedule: it estimates a, b in x_t = a*z + b*noise from the latent (a = <x_t,z>/<z,z>, b = std(x_t - a*z)).
