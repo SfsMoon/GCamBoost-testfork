@@ -1,6 +1,7 @@
 package org.klab.gcboost
 
 import android.graphics.Rect
+import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.opengl.GLES20
 import android.os.SystemClock
@@ -26,20 +27,111 @@ class BobaCropHook(private val module: MainHook) {
     companion object {
         private const val TAG = "GCamBoost"
         private const val UNIFORM = "croppingZoomFactor"
-        // The factor is re-sent every viewfinder frame while the crop pass runs. An older value is stale.
-        private const val MAX_AGE_MS = 1500L
+        // The factor is re-sent every viewfinder frame while the crop pass runs, but the viewfinder can stall
+        // while a shot is captured, so allow a generous age. The requested zoom ratio guards against a factor
+        // left over from an earlier zoom past 30x.
+        private const val MAX_AGE_MS = 30_000L
 
         @Volatile private var factor = 1f
         @Volatile private var stampMs = 0L
+        // Last CONTROL_ZOOM_RATIO GCam put in a capture request (logical camera), NaN until seen.
+        @Volatile private var requestedZoom = Float.NaN
         private val pendingLocation = ThreadLocal<Int?>()
     }
 
-    private var lastLogMs = 0L
+    private val lastLogByCaller = HashMap<String, Long>()
     private var loggedFactor = 1f
+    private var lastPayloadLogMs = 0L
 
     fun install(param: XposedModuleInterface.PackageLoadedParam) {
         hookUniform()
+        hookRequestZoom()
         hookCrop(param)
+        hookPayloadDiag(param)
+    }
+
+    private fun hookRequestZoom() {
+        try {
+            val set = CaptureRequest.Builder::class.java.getDeclaredMethod("set", CaptureRequest.Key::class.java, Any::class.java)
+            module.hookMethod(set).intercept { chain ->
+                if (chain.args[0] == CaptureRequest.CONTROL_ZOOM_RATIO) {
+                    val z = chain.args[1] as? Float
+                    if (z != null) requestedZoom = z
+                }
+                chain.proceed()
+            }
+        } catch (t: Throwable) {
+            module.logMessage(Log.ERROR, TAG, "request zoom hook failed: $t")
+        }
+    }
+
+    // Diagnostic: what the HAL hands the native pipeline for every payload frame of a shot.
+    private fun hookPayloadDiag(param: XposedModuleInterface.PackageLoadedParam) {
+        try {
+            val cls = param.defaultClassLoader.loadClass("com.google.googlex.gcam.hdrplus.NativeHdrPlusAndroidInterface")
+            val m = cls.declaredMethods.firstOrNull { it.name == "nativeAddPayloadFrame" } ?: return
+            val idx = m.parameterTypes.indexOfFirst { CaptureResult::class.java.isAssignableFrom(it) }
+            if (idx < 0) return
+            module.hookMethod(m).intercept { chain ->
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastPayloadLogMs > 1000) {
+                    lastPayloadLogMs = now
+                    (chain.args[idx] as? CaptureResult)?.let { logResult("payload", it) }
+                }
+                chain.proceed()
+            }
+            module.logMessage(Log.INFO, TAG, "Hooked ${cls.simpleName}#${m.name}")
+        } catch (t: Throwable) {
+            module.logMessage(Log.ERROR, TAG, "payload diag hook failed: $t")
+        }
+        try {
+            val jni = param.defaultClassLoader.loadClass("com.google.googlex.gcam.GcamModuleJNI")
+            for (name in listOf("ShotParams_final_jpg_extra_digital_zoom_set", "ShotParams_zoom_plus_enabled_set",
+                    "ShotParams_crop_merged_output_set")) {
+                val m = jni.declaredMethods.firstOrNull { it.name == name } ?: continue
+                module.hookMethod(m).intercept { chain ->
+                    module.logMessage(Log.INFO, TAG, "boba $name(${chain.args.lastOrNull()})")
+                    chain.proceed()
+                }
+            }
+        } catch (t: Throwable) {
+            module.logMessage(Log.ERROR, TAG, "shot params diag hook failed: $t")
+        }
+    }
+
+    private fun fmt(v: Any?): String = when (v) {
+        null -> "null"
+        is IntArray -> v.contentToString()
+        is FloatArray -> v.contentToString()
+        is LongArray -> v.contentToString()
+        is ByteArray -> "byte[${v.size}]"
+        is Array<*> -> v.joinToString(prefix = "[", postfix = "]")
+        else -> v.toString()
+    }
+
+    private fun logResult(what: String, r: CaptureResult) {
+        try {
+            val sb = StringBuilder("boba $what: reqZoom=$requestedZoom factor=%.3f".format(factor))
+            for (k in r.keys) {
+                val n = k.name
+                if (n.contains("crop", true) || n.contains("zoom", true) || n == "android.sensor.pixelMode" ||
+                    n.contains("MeshWarp", true)) {
+                    sb.append(" | ").append(n).append('=').append(fmt(r.get(k)))
+                }
+            }
+            module.logMessage(Log.INFO, TAG, sb.toString())
+        } catch (t: Throwable) {
+            module.logMessage(Log.ERROR, TAG, "boba $what log failed: $t")
+        }
+    }
+
+    private fun callerOf(): String {
+        val st = Throwable().stackTrace
+        return st.asSequence().map { "${it.className}.${it.methodName}" }.filterNot {
+            it.startsWith("org.klab.") || it.startsWith("java.") || it.startsWith("android.") || it.startsWith("dalvik.") ||
+                it.startsWith("io.github.") || it.startsWith("org.lsposed.") || it.startsWith("de.robv.") ||
+                it.startsWith("LSP") || it.startsWith("kotlin.")
+        }.take(3).joinToString(" < ")
     }
 
     private fun hookUniform() {
@@ -91,19 +183,36 @@ class BobaCropHook(private val module: MainHook) {
             module.hookMethod(method).intercept { chain ->
                 val rect = chain.proceed() as? Rect ?: return@intercept null
                 val f = factor
-                if (f >= 0.999f || SystemClock.elapsedRealtime() - stampMs > MAX_AGE_MS) return@intercept rect
-                // Only when the HAL itself sits at its maximum zoom (otherwise the viewfinder factor is not ours to apply).
+                val age = SystemClock.elapsedRealtime() - stampMs
+                // The argument may be a physical camera's result, whose own zoom ratio is not the logical one, so
+                // the logical zoom comes from the last capture request.
+                val reqZoom = requestedZoom
                 val halZoom = zoomRatioOf(chain.args[0])
-                if (halZoom != null && halZoom < 29f) return@intercept rect
-                val w = (rect.width() * f).toInt().coerceAtLeast(2)
-                val h = (rect.height() * f).toInt().coerceAtLeast(2)
-                val left = rect.centerX() - w / 2
-                val top = rect.centerY() - h / 2
-                val out = Rect(left, top, left + w, top + h)
-                val now = SystemClock.elapsedRealtime()
-                if (now - lastLogMs > 2000) {
-                    lastLogMs = now
-                    module.logMessage(Log.INFO, TAG, "boba crop $rect -> $out (factor %.3f, hal zoom $halZoom)".format(f))
+                val skip = when {
+                    f >= 0.999f -> "no factor"
+                    age > MAX_AGE_MS -> "stale ${age}ms"
+                    !reqZoom.isNaN() && reqZoom < 29f -> "requested zoom $reqZoom"
+                    else -> null
+                }
+                var out = rect
+                if (skip == null) {
+                    val w = (rect.width() * f).toInt().coerceAtLeast(2)
+                    val h = (rect.height() * f).toInt().coerceAtLeast(2)
+                    val left = rect.centerX() - w / 2
+                    val top = rect.centerY() - h / 2
+                    out = Rect(left, top, left + w, top + h)
+                }
+                if (f < 0.999f) {
+                    val caller = callerOf()
+                    val now = SystemClock.elapsedRealtime()
+                    val last = synchronized(lastLogByCaller) { lastLogByCaller[caller] ?: 0L }
+                    if (now - last > 1000) {
+                        synchronized(lastLogByCaller) { lastLogByCaller[caller] = now }
+                        module.logMessage(
+                            Log.INFO, TAG,
+                            "boba crop $rect -> $out (factor %.3f, req zoom $reqZoom, arg zoom $halZoom, ${skip ?: "applied"}) from $caller".format(f)
+                        )
+                    }
                 }
                 out
             }
