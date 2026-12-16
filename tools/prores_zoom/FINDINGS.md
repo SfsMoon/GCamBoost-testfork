@@ -383,3 +383,35 @@ the photo back. It is also the part that limits our own pipelines (the 128²x8 l
 * Next: per-chunk channel-magnitude profiles to get each layer's Cin/Cout and boundaries, then fit an architecture
   and check it with the encoder→decoder round trip on CPU.
 * Extracted weights stay on the phone / in scratch only, never in this (public) repo.
+
+### VAE layer map (run map of the parameter sections)
+
+`centaur_vae_probe.py --map` splits each parameter section into F (fp32) / Z (zero) / w (bf16) row runs. The F rows are
+32 fp32 words whose low half only uses its top 3 bits, i.e. fp16 values stored as fp32 (the model name says fp16);
+they hold per-channel GroupNorm scale (~0.8–1.0) / shift (~-0.2) and conv biases, and they sit in front of the
+layer that uses them. The bf16 runs between them give each layer's size directly: a 3x3 conv is
+`(Cout/32) * (Cin/2) * 9` rows.
+
+* **GroupNorm with 32 groups confirmed.** The repeated "Z pattern" blocks are block-diagonal matrices of exact 1.0
+  (32 channels × 8 inputs per block for 256 channels, 4 for 128, 2 for 64): a ones matrix that sums the channels of
+  each group, i.e. the GroupNorm statistics done as a matmul. There is one per channel width.
+* So this is an **SD-style AutoencoderKL** (GroupNorm-32 + conv3x3 res blocks) with channels **32/64/128/256**
+  ("c32") and an 8-channel 128² latent.
+* Decoder, in storage order:
+  * `8 × [F1 + w36]`: conv_in 8→256 (one fp32 bias row per 32-channel group, then 4 input pairs × 9 taps)
+  * GroupNorm ones matrix for 256
+  * `10 × [F + w9216]`: ten 3x3 convs 256→256 (F blocks of 16/24/40 rows: norm params)
+  * `32 × [F1 + w1152]`: a 3x3 conv **256→1024**. Nearest-upsample + 3x3 conv rewritten by the compiler as a
+    sub-pixel conv (4 output phases, then depth-to-space), which also explains why its taps don't show the plain
+    3x3 neighbour pattern.
+  * `w4608` 3x3 256→128, ones matrix for 128, `w2560` (= 2304 + 256: 3x3 128→128 plus a 128×128 1x1?),
+    `w2304`, `w2304`
+  * `16 × [w576 + F1]`: 3x3 128→512 = the next sub-pixel upsample
+  * `w576` ×2 (3x3 64→64), small 32-channel layers (`w144` = 3x3 32→32), `16 × [F1 + w36]`
+    (sub-pixel upsample 32→128?), 6 × `w144`, final `w19` (3x3 32→3, padded)
+* Encoder: `w34` (conv_in 3→32), `w144` ×2 (32→32), `w288` (32→64), `w640` (= 576 + 64), `w1152` (64→128),
+  ones matrix 128, `w2560` (= 2304 + 256), `w2304` ×2, `w4608` (128→256), ones matrix 256, `w10240` (= 9216 + 1024),
+  `w9216` ×7, `w32` (1x1 256→8).
+* Stage layer counts don't follow diffusers' `layers_per_block` pattern (the name says "acat_search": an
+  architecture-search student), so the exact wiring (which conv has a 1x1 shortcut, how the downsampling is done)
+  still has to be pinned down, from the F-block layout or by trial with the encoder→decoder round trip.

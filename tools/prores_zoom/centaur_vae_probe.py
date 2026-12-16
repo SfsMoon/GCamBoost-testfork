@@ -7,9 +7,12 @@ and marks where 3x3 conv kernels sit: in a 3x3 layer the 9 taps of one
 (32 out x 2 in) chunk are 9 consecutive rows, so neighbouring rows correlate
 (~0.2) except at kernel-row wraps and chunk ends.
 
-Usage: centaur_vae_probe.py PACKAGE PARAM_OFFSET PARAM_SIZE
+Usage: centaur_vae_probe.py PACKAGE PARAM_OFFSET PARAM_SIZE [--map]
   decoder (a4f62875...): 884800 19886144
   encoder (3721f30e...): 434240 10430976
+  --map: print the run map instead: F = fp32 rows (32 values, the low half-words
+  only use their top 3 bits: fp16 values stored as fp32; GroupNorm scale/shift and
+  per-group conv biases), Z = all-zero rows, w = bf16 weight rows
 
 Only reads the file; writes nothing. Do not commit extracted weights:
 they are Google's.
@@ -43,8 +46,26 @@ def segments(c1, win=90, thr=0.05, min_len=30):
             yield g[0], g[-1], bool(is3[g[0]]), float(c1[g].mean())
 
 
+def run_map(path, off, size):
+    d = open(path, "rb").read()
+    u = np.frombuffer(d[off:off + size], dtype="<u2")
+    U = u[: len(u) // 64 * 64].reshape(-1, 64)
+    zero = (U == 0).all(1)
+    f32 = ((U[:, 0::2] & 0x1FFF) == 0).all(1) & ~zero
+    lab = np.where(zero, "Z", np.where(f32, "F", "w"))
+    start = 0
+    for i in range(1, len(lab) + 1):
+        if i == len(lab) or lab[i] != lab[start]:
+            yield str(lab[start]), start, i - start
+            start = i
+
+
 def main():
     path, off, size = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+    if "--map" in sys.argv:
+        for t, s, n in run_map(path, off, size):
+            print(t, s, n)
+        return
     f = load_bf16(path, off, size)
     R = f[: len(f) // 64 * 64].reshape(-1, 64)
     c1 = row_corr(R)
