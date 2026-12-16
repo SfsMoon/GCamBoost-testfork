@@ -55,6 +55,24 @@ the DGC0 level. G5 builds use wrapper version 25 and keep the weights in DGD0.
 Not the Coral `DWN1` executable format, so there's no public schema. `dgc_dump.py`
 walks it generically.
 
+## TPU chip codenames (from the split suffix each chip's models ship in)
+
+| chip string | splits | device |
+|---|---|---|
+| `janeiro_a0` | p22 | Pixel 7 (Tensor G2) |
+| `rio_a0` | p23, p24, tegu, comet | Pixel 8 (G3) **and** Pixel 9 (G4): p24 splits ship the `-p23` binaries |
+| `buenos_a0` / `buenos_b0` | p25 | Pixel 10 (G5) |
+| `santafe_a0` | p26 | Pixel 11 |
+
+So G3 and G4 run the same TPU binaries: a working `rio_a0` build of the
+centaur models would cover Pixel 8 Pro and Pixel 9 Pro.
+
+## Rosetta pairs (same network, rio_a0 and buenos_b0 builds)
+
+The small ones to start with: `siamese_fe` (0.25 / 0.57 MB), `siamese_end2end`,
+`lancet_alpha_v2` (uint8 2x upscaler, ~1 MB), `cyclops_tpu` (small UNet, ~0.8 MB),
+`midasnet_mobilenetv2_..._fp16` (fp16 weights, ~8 MB).
+
 ## What this means
 
 * A G5 program can't run on G3 (different chip). It has to be recompiled.
