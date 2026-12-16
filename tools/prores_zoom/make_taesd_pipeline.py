@@ -14,7 +14,12 @@ Use with the schedule-free v-prediction UNet stub (unet_v_auto from
 make_stub_pipeline.py), which makes the denoised latent equal the encoder
 latent.
 
-Usage: python make_taesd_pipeline.py TAESD_SAFETENSORS OUT_DIR [--check IMAGE]
+--scale 2 / 4 runs TAESD at 512^2 / 256^2 inside (4x / 16x less compute and
+activation memory): the encoder averages the input down first and spreads
+the smaller latent over 128^2 (nearest), the decoder averages it back and
+upsamples its output bilinearly to 1024^2.
+
+Usage: python make_taesd_pipeline.py TAESD_SAFETENSORS OUT_DIR [--scale N] [--check IMAGE]
   TAESD_SAFETENSORS: diffusion_pytorch_model.safetensors from
   huggingface.co/madebyollin/taesd
 """
@@ -75,23 +80,34 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("weights")
     ap.add_argument("out")
+    ap.add_argument("--scale", type=int, default=1, choices=(1, 2, 4))
     ap.add_argument("--check", help="RGB image to test the round trip on CPU")
     a = ap.parse_args()
     W = load_file(a.weights)
+    f = a.scale
     os.makedirs(a.out, exist_ok=True)
 
     def enc(image_inputs):
         lo = tf.reduce_min(image_inputs)
         hi = tf.reduce_max(image_inputs)
         x01 = (image_inputs - lo) / tf.maximum(hi - lo, 1e-6)
-        lat = taesd_encode(x01, W)                                     # 128^2 x 4
+        if f > 1:
+            x01 = tf.nn.avg_pool2d(x01, f, f, "VALID")
+        lat = taesd_encode(x01, W)                                     # (128/f)^2 x 4
+        if f > 1:
+            lat = tf.image.resize(lat, (128, 128), method="nearest")
         one = tf.ones_like(lat[..., 0:1])
         return {"output_0": tf.concat([lat, one * lo, one * hi, one * 0.0, one * 0.0], -1)}
 
     def dec(latents):
         lo = tf.reduce_mean(latents[..., 4:5])
         hi = tf.reduce_mean(latents[..., 5:6])
-        y = tf.clip_by_value(taesd_decode(latents[..., 0:4], W), 0.0, 1.0)
+        lat = latents[..., 0:4]
+        if f > 1:
+            lat = tf.nn.avg_pool2d(lat, f, f, "VALID")
+        y = tf.clip_by_value(taesd_decode(lat, W), 0.0, 1.0)
+        if f > 1:
+            y = tf.image.resize(y, (1024, 1024), method="bilinear")
         return {"output_0": y * (hi - lo) + lo}
 
     models = {"encoder": patch(convert(enc, [("image_inputs", (1, 1024, 1024, 3))])),
