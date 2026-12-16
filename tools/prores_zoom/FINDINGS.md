@@ -93,6 +93,32 @@ Weight dtypes in the centaur blobs (byte statistics):
 * UNet denoiser: 8-bit (bytes centred at 128), ~0.9B params
 * VAE decoder/encoder: bf16 (high bytes 0x3d/0xbd)
 
+## On-device compiler API (libedgetpu_tflite_compiler.so, Pixel 8 Pro)
+
+Self-contained: needs only libc/libm/libdl/liblog. Exports:
+`CompileTfliteFlatbuffer`, `CompileTfliteFlatbuffer2`, `LibEdgetpuTfliteCompilerFree`,
+`CacheCleanup`, `GetConverterOpFilterVersion` (returns 7).
+
+```c
+int CompileTfliteFlatbuffer2(int input_fd, size_t input_size,   // mmap'ed model
+                             const void* serialized_options, size_t options_size,
+                             int flags,                          // legacy wrapper passes 0
+                             int* out_fd, size_t* out_bytes,
+                             char** out_status_string);          // "OK"
+```
+
+* Options: `platforms.darwinn.edgetpu_service.CompilerServiceOptions`
+  (`model_token`, `cache_dir`, `plaintext_model_token`, `public_model_id`). The full
+  `platforms.darwinn.compiler.CompilerOptions` / `code_generator.CompilerOptions`
+  reflection data is in the binary as well.
+* Knows chips `rio_a0`, `buenos_a0`, `buenos_b0`, `santafe_a0`, `santafe_b0`.
+* Refuses with "This device does not support On-device compilation" when some
+  device id is >= 31 and != 255.
+* Setting the property `vendor.darwinn.dump_compiler_options` dumps the options in use.
+* Logs to logcat under the tag `EdgeTpuTfliteCompiler`.
+
+`tpu_compile.c` wraps it for Termux.
+
 ## What this means
 
 * A G5 program can't run on G3 (different chip). It has to be recompiled.
