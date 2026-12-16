@@ -133,7 +133,11 @@ def main():
     models["decoder"] = patch(convert(dec, [("latents", (1, 128, 128, 8))]))
 
     unet_specs = [("encoder_hidden_states", (1, 77, 1024)), ("sample", (1, 128, 128, 16)), ("timesteps", ())]
-    keep = lambda e, t: 0.0 * (tf.reduce_mean(e) + t)
+    # every input must feed an op: an unused input is dropped from the compiled
+    # DarwiNN executable and GCam's inference engine then aborts with
+    # "unordered_map::at: key not found" when it binds a buffer to it.
+    # (0.0 * x gets folded away by the converter, so use a tiny factor.)
+    keep = lambda e, t: 1e-20 * (tf.reduce_mean(e) + t)
     for name, f in {
         "unet_zero": lambda s: s[..., 0:8] * 1e-20,
         "unet_lo": lambda s: s[..., 0:8],
@@ -150,6 +154,10 @@ def main():
         sg = m.Subgraphs(0)
         for i in range(sg.OutputsLength()):
             assert m.Buffers(sg.Tensors(sg.Outputs(i)).Buffer()).DataLength() == 0, f"{n}: constant output"
+        used = {sg.Operators(j).Inputs(k) for j in range(sg.OperatorsLength())
+                for k in range(sg.Operators(j).InputsLength())}
+        for i in range(sg.InputsLength()):
+            assert sg.Inputs(i) in used, f"{n}: input {sg.Tensors(sg.Inputs(i)).Name()} is not used by any op"
         p = os.path.join(a.out, n + ".tflite")
         open(p, "wb").write(buf)
         print(n, len(buf), *describe(buf))
