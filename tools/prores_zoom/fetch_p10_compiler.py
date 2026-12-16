@@ -7,10 +7,13 @@ copies out /vendor/lib64/libedgetpu_tflite_compiler.so and checks its sha256.
 
 The block map below was read from the same image with debugfs.
 
+Resumes by itself if the connection drops.
+
 Termux:  pkg install python && python fetch_p10_compiler.py [out.so]
 """
 import hashlib
 import sys
+import time
 import urllib.request
 import zlib
 
@@ -32,25 +35,35 @@ def main():
     last = max(want)
     buf = bytearray(-(-FILE_SIZE // BS) * BS)  # holes stay zero
 
-    req = urllib.request.Request(URL, headers={"Range": f"bytes={START}-{START + LENGTH - 1}"})
     dec = zlib.decompressobj(-15)
     pend = b""  # inflated bytes not yet consumed (always starts on a block boundary)
     blk = 0  # index of the first block in pend
-    got = 0
-    with urllib.request.urlopen(req) as r:
-        while blk <= last:
-            chunk = r.read(1 << 20)
-            if not chunk:
-                break
-            got += len(chunk)
-            pend += dec.decompress(chunk)
-            full = len(pend) // BS
-            for k in range(full):
-                for lb in want.get(blk + k, ()):
-                    buf[lb * BS:(lb + 1) * BS] = pend[k * BS:(k + 1) * BS]
-            pend = pend[full * BS:]
-            blk += full
-            print(f"\r{got / 2**20:7.1f} MB downloaded, image at {blk * BS / 2**20:7.1f} MB", end="", flush=True)
+    got = 0  # compressed bytes consumed so far
+    fails = 0
+    while blk <= last and got < LENGTH:
+        req = urllib.request.Request(URL, headers={"Range": f"bytes={START + got}-{START + LENGTH - 1}"})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                while blk <= last:
+                    chunk = r.read(1 << 20)
+                    if not chunk:
+                        break
+                    got += len(chunk)
+                    pend += dec.decompress(chunk)
+                    full = len(pend) // BS
+                    for k in range(full):
+                        for lb in want.get(blk + k, ()):
+                            buf[lb * BS:(lb + 1) * BS] = pend[k * BS:(k + 1) * BS]
+                    pend = pend[full * BS:]
+                    blk += full
+                    fails = 0
+                    print(f"\r{got / 2**20:7.1f} MB downloaded, image at {blk * BS / 2**20:7.1f} MB", end="", flush=True)
+        except OSError as e:  # dropped connection: resume from the same byte
+            fails += 1
+            if fails > 20:
+                raise
+            print(f"\n  connection lost ({e}); resuming from {got / 2**20:.1f} MB (try {fails})")
+            time.sleep(min(30, 2 * fails))
     print()
     body = bytes(buf[:FILE_SIZE])
     h = hashlib.sha256(body).hexdigest()
