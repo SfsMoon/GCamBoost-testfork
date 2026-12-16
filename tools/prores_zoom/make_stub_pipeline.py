@@ -31,8 +31,10 @@ def luma(x):
     return x[..., 0:1] * LUMA[0] + x[..., 1:2] * LUMA[1] + x[..., 2:3] * LUMA[2]
 
 
-def convert(fn, specs):
-    """specs: list of (arg name, shape). Returns tflite bytes."""
+def convert(fn, specs, rep=None):
+    """specs: list of (arg name, shape). Returns tflite bytes.
+    rep: representative-data generator; if given, the model is fully
+    integer-quantized with uint8 input and outputs (as the original seg)."""
     class M(tf.Module):
         pass
     m = M()
@@ -41,7 +43,14 @@ def convert(fn, specs):
     d = tempfile.mkdtemp()
     tf.saved_model.save(m, d, signatures={"serving_default": m.f.get_concrete_function()})
     c = tf.lite.TFLiteConverter.from_saved_model(d, signature_keys=["serving_default"])
-    c.target_spec.supported_ops = [tf.lite.OpsSet.TFLITE_BUILTINS]
+    if rep is None:
+        c.target_spec.supported_ops = [tf.lite.OpsSet.TFLITE_BUILTINS]
+    else:
+        c.optimizations = [tf.lite.Optimize.DEFAULT]
+        c.representative_dataset = rep
+        c.target_spec.supported_ops = [tf.lite.OpsSet.TFLITE_BUILTINS_INT8]
+        c.inference_input_type = tf.uint8
+        c.inference_output_type = tf.uint8
     return c.convert()
 
 
@@ -49,7 +58,12 @@ SEG_OUT = {"class_mask": 0, "mid_person_probability_mask": 1, "person_probabilit
            "skin_probability_mask": 3, "small_person_probability_mask": 4, "winner_class_probability_mask": 5}
 
 
-def patch(buf, out_order=None):
+# I/O quantization of the original seg model (tensor name -> (scale, zero point))
+SEG_QUANT = {"serving_default_image:0": (0.018658448, 114)}
+SEG_QUANT.update({"StatefulPartitionedCall:%d" % i: (1.0, 0) for i in range(6)})
+
+
+def patch(buf, out_order=None, quant=None):
     """Name the I/O tensors as the originals do (serving_default_<key>:0 and
     StatefulPartitionedCall:<n>), name the subgraph 'main' and, if out_order
     (list of tensor names) is given, reorder the subgraph outputs."""
@@ -61,6 +75,12 @@ def patch(buf, out_order=None):
         sg.tensors[t.tensorIndex].name = b"serving_default_" + t.name + b":0"
     for t in sd.outputs:
         sg.tensors[t.tensorIndex].name = b"StatefulPartitionedCall:%d" % SEG_OUT.get(t.name.decode(), 0)
+    if quant:
+        for i in list(sg.inputs) + list(sg.outputs):
+            t = sg.tensors[i]
+            if t.name.decode() in quant:
+                sc, zp = quant[t.name.decode()]
+                t.quantization.scale, t.quantization.zeroPoint = [sc], [zp]
     if out_order:
         by_name = {sg.tensors[i].name.decode(): i for i in sg.outputs}
         sg.outputs = [by_name[n] for n in out_order]
@@ -85,16 +105,22 @@ def main():
     K = a.k
     models = {}
 
-    # person / skin segmentation (F_089e…, 31d53482): all-zero masks
+    # person / skin segmentation (F_089e…, 31d53482): all-zero masks.
+    # The original has uint8 input and outputs (quantized I/O), and GCam's
+    # picko segmenter aborts (unordered_map::at) on a float model, so this
+    # one is fully integer-quantized; outputs are < 0.5 and so read as 0.
     def seg(image):
-        z = tf.nn.avg_pool2d(image[..., 0:1], 8, 8, "VALID") * 1e-20  # 80x80
+        z = tf.nn.avg_pool2d(image[..., 0:1], 8, 8, "VALID") * 0.01  # 80x80
         # distinct scale per output so the converter does not merge identical tensors
         r = lambda n, k: tf.image.resize(z, (n, n), method="nearest") * float(k)
         return {"class_mask": r(160, 1), "mid_person_probability_mask": r(320, 2),
                 "person_probability_mask": r(640, 3), "skin_probability_mask": r(640, 4),
                 "small_person_probability_mask": r(80, 5), "winner_class_probability_mask": r(160, 6)}
-    models["seg"] = patch(convert(seg, [("image", (1, 640, 640, 3))]),
-                          ["StatefulPartitionedCall:3", "StatefulPartitionedCall:1", "StatefulPartitionedCall:4",
+    def seg_rep():
+        for _ in range(8):
+            yield {"image": tf.random.uniform((1, 640, 640, 3), -2.13, 2.63)}
+    models["seg"] = patch(convert(seg, [("image", (1, 640, 640, 3))], rep=seg_rep),
+                          quant=SEG_QUANT, out_order=["StatefulPartitionedCall:3", "StatefulPartitionedCall:1", "StatefulPartitionedCall:4",
                            "StatefulPartitionedCall:5", "StatefulPartitionedCall:0", "StatefulPartitionedCall:2"])
 
     # F_6762… (df87d79c): [1,256,384,2] -> [1,128,192,1], zeros
