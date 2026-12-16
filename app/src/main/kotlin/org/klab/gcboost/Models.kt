@@ -2,7 +2,7 @@ package org.klab.gcboost
 
 object Models {
     val modelSixSevenPro = arrayOf(Flags.fCameraCoach, Flags.fQuickAccess, Flags.fLooks, Flags.fMantisPortrait, Flags.fTenXZoom, Flags.fVideoCinematic24FPS, Flags.fCreatorTools)
-    val modelEightPro = arrayOf(Flags.fCameraCoach, Flags.fPhotoSphere, Flags.fNightSightVideo, Flags.fFourK60HDR, Flags.fEightK, Flags.fEightK24FPS, Flags.fProStableVideo, Flags.fAddMe, Flags.fQuickAccess, Flags.fLooks, Flags.fMantisPortrait, Flags.fTenXZoom, Flags.fVideoCinematic24FPS, Flags.fAV1Codec, Flags.fCreatorTools, Flags.fHundredXZoom, Flags.fZoomInt)
+    val modelEightPro = arrayOf(Flags.fCameraCoach, Flags.fPhotoSphere, Flags.fNightSightVideo, Flags.fFourK60HDR, Flags.fEightK, Flags.fEightK24FPS, Flags.fProStableVideo, Flags.fAddMe, Flags.fQuickAccess, Flags.fLooks, Flags.fMantisPortrait, Flags.fTenXZoom, Flags.fVideoCinematic24FPS, Flags.fAV1Codec, Flags.fCreatorTools, Flags.fHundredXZoom, Flags.fZoomInt, Flags.fCentaurManifest)
     val modelEight = arrayOf(Flags.fCameraCoach, Flags.fPhotoSphere, Flags.fAddMe, Flags.fQuickAccess, Flags.fLooks, Flags.fProControls, Flags.fVideoCinematic24FPS, Flags.fAV1Codec, Flags.fCreatorTools)
     val modelNinePro = arrayOf(Flags.fCameraCoach, Flags.fPhotoSphere, Flags.fEightK24FPS, Flags.fQuickAccess, Flags.fLooks, Flags.fMantisPortrait, Flags.fVideoCinematic24FPS, Flags.fAV1Codec, Flags.fCreatorTools)
     val modelNine = arrayOf(Flags.fCameraCoach, Flags.fPhotoSphere, Flags.fQuickAccess, Flags.fLooks, Flags.fProControls, Flags.fVideoCinematic24FPS, Flags.fAV1Codec, Flags.fCreatorTools)

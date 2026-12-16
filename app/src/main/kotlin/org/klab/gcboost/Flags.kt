@@ -32,6 +32,11 @@ object Flags {
     val fZoomFloat = mapOf(
         "camera.gouda.mantis_ratio_transition" to 4.3f
     )
+    // Pro Res Zoom (centaur): point MDD at the p25 manifest shipped in split_mdd_zoomplus_manifest_assets_module_p25.
+    val fCentaurManifest = mapOf(
+        "camera.centaur_manifest_config_file_name" to "asset:/centaur_p25_manifest_config_default_variant.pb",
+        "camera.centaur_variant" to "centaur_p25"
+    )
     val fZoomInt = mapOf(
         "camera.centaur_focus_detection_override" to 4
     )

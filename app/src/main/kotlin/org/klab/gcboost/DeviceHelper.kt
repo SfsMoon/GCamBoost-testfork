@@ -82,6 +82,18 @@ object DeviceHelper {
         return null
     }
 
+    fun getTargetStringFlag(name: String): String? {
+        for (group in getDeviceFlags()) {
+            if (group is Map<*, *>) {
+                val value = group[name]
+                if (value is String) {
+                    return value
+                }
+            }
+        }
+        return null
+    }
+
     fun isPortraitZoom(mode: Int?, facing: Int?, floats: List<Float>): Boolean {
         if (!isPortraitZoomEnabledForDevice()) return false
         if (mode == 21 && (facing == 1 || facing == null)) return true

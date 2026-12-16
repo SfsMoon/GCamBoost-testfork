@@ -13,6 +13,32 @@ class CameraHook(private val module: MainHook) {
     fun handlePackage(param: XposedModuleInterface.PackageLoadedParam) {
         module.logMessage(Log.INFO, "GCamBoost", "Hooking into GoogleCamera...")
         setupTraceHook(param)
+        hookZoomPlusNative(param)
+    }
+
+    // Debug: log what the native ZoomPlus (centaur) pipeline answers. The JNI class name is not obfuscated.
+    private fun hookZoomPlusNative(param: XposedModuleInterface.PackageLoadedParam) {
+        try {
+            val clazz = param.defaultClassLoader.loadClass("com.google.android.apps.camera.zoomplus.jni.NativeZoomPlus")
+            clazz.declaredMethods.forEach { method ->
+                if (Modifier.isStatic(method.modifiers)) return@forEach
+                module.hookMethod(method).intercept { chain ->
+                    val result = try {
+                        chain.proceed()
+                    } catch (t: Throwable) {
+                        module.logMessage(Log.ERROR, "GCamBoost", "ZoomPlus ${method.name} threw: $t")
+                        throw t
+                    }
+                    val args = chain.args.joinToString { a -> a?.toString()?.replace("\n", " ")?.take(600) ?: "null" }
+                    val res = result?.toString()?.replace("\n", " ")?.take(600)
+                    module.logMessage(Log.INFO, "GCamBoost", "ZoomPlus ${method.name}($args) -> $res")
+                    result
+                }
+            }
+            module.logMessage(Log.INFO, "GCamBoost", "Hooked NativeZoomPlus")
+        } catch (t: Throwable) {
+            module.logMessage(Log.ERROR, "GCamBoost", "NativeZoomPlus hook failed: $t")
+        }
     }
 
     private fun setupTraceHook(param: XposedModuleInterface.PackageLoadedParam) {
@@ -107,6 +133,18 @@ class CameraHook(private val module: MainHook) {
                             } else {
                                 chain.proceed()
                             }
+                            traceFlag(flagName, result)
+                            result
+                        } else {
+                            chain.proceed()
+                        }
+                    }
+                } else if (returnType == String::class.java) {
+                    module.hookMethod(method).intercept { chain ->
+                        val flagName = getNameFromFlagObject(chain.args[0])
+                        if (flagName != null) {
+                            val targetString = DeviceHelper.getTargetStringFlag(flagName)
+                            val result = targetString ?: chain.proceed()
                             traceFlag(flagName, result)
                             result
                         } else {
