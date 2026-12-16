@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Build Pro Res Zoom (centaur) encoder/decoder models around Real-ESRGAN compact
+(realesr-general-x4v3, BSD-3-Clause, github.com/xinntao/Real-ESRGAN).
+
+The latent [1,128,128,8] is used as a plain 256^2 YCbCr 4:2:0 picture, so the
+encoder is almost free and all the work is the x4 upscaler in the decoder:
+
+encoder: image_inputs [1,1024,1024,3] -> latent [1,128,128,8]
+  normalise to [0,1] by the per-image min/max, average down to 256^2, YCbCr
+  ch 0..3  luma 256^2 packed 2x2 (space_to_depth)
+  ch 4, 5  Cb, Cr at 128^2
+  ch 6, 7  the per-image min and max
+decoder: latent -> [1,1024,1024,3]
+  unpack to 256^2 RGB, Real-ESRGAN x4 -> 1024^2, map back to [min, max]
+
+Use with the schedule-free UNet stub (unet_v_auto from make_stub_pipeline.py),
+which makes the denoised latent equal the encoder latent.
+
+Why 256^2: at 100x on a 48 MP 5x tele the real detail in the frame is ~400 px
+across, and the latent cannot carry more than 128^2 x 8 values anyway.
+
+Usage: python make_esr_pipeline.py X4V3_PTH OUT_DIR [--wdn WDN_PTH --dn 0.5] [--check IMAGE]
+"""
+import argparse
+import os
+
+import numpy as np
+import tensorflow as tf
+
+import esrgan_tf
+from make_stub_pipeline import convert, patch
+
+
+def rgb2ycc(x):
+    r, g, b = x[..., 0:1], x[..., 1:2], x[..., 2:3]
+    y = 0.299 * r + 0.587 * g + 0.114 * b
+    return y, 0.564 * (b - y), 0.713 * (r - y)
+
+
+def ycc2rgb(y, cb, cr):
+    return tf.concat([y + 1.403 * cr, y - 0.344 * cb - 0.714 * cr, y + 1.773 * cb], -1)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("weights")
+    ap.add_argument("out")
+    ap.add_argument("--wdn", help="realesr-general-wdn-x4v3.pth for the denoise blend")
+    ap.add_argument("--dn", type=float, default=1.0, help="1 = x4v3 only, lower = more denoise (needs --wdn)")
+    ap.add_argument("--check", help="RGB image to test the round trip on CPU")
+    a = ap.parse_args()
+    sr = esrgan_tf.build(a.weights, a.wdn, a.dn) if a.wdn else esrgan_tf.build(a.weights)
+    os.makedirs(a.out, exist_ok=True)
+
+    def enc(image_inputs):
+        lo = tf.reduce_min(image_inputs)
+        hi = tf.reduce_max(image_inputs)
+        x = (image_inputs - lo) / tf.maximum(hi - lo, 1e-6)
+        x = tf.nn.avg_pool2d(x, 4, 4, "VALID")                       # 256^2
+        y, cb, cr = rgb2ycc(x)
+        c = tf.nn.avg_pool2d(tf.concat([cb, cr], -1), 2, 2, "VALID")  # 128^2
+        one = tf.ones_like(c[..., 0:1])
+        return {"output_0": tf.concat([tf.nn.space_to_depth(y, 2), c, one * lo, one * hi], -1)}
+
+    def dec(latents):
+        lo = tf.reduce_mean(latents[..., 6:7])
+        hi = tf.reduce_mean(latents[..., 7:8])
+        y = tf.nn.depth_to_space(latents[..., 0:4], 2)
+        c = tf.image.resize(latents[..., 4:6], (256, 256), method="bilinear")
+        x = tf.clip_by_value(ycc2rgb(y, c[..., 0:1], c[..., 1:2]), 0.0, 1.0)
+        out = tf.clip_by_value(sr(x), 0.0, 1.0)
+        return {"output_0": out * (hi - lo) + lo}
+
+    models = {"encoder": patch(convert(enc, [("image_inputs", (1, 1024, 1024, 3))])),
+              "decoder": patch(convert(dec, [("latents", (1, 128, 128, 8))]))}
+    for n, buf in models.items():
+        open(os.path.join(a.out, n + ".tflite"), "wb").write(buf)
+        print(n, len(buf))
+
+    if a.check:
+        from PIL import Image
+        img = Image.open(a.check).convert("RGB")
+        s = min(img.size)
+        img = img.crop((0, 0, s, s)).resize((1024, 1024), Image.LANCZOS)
+        x = np.asarray(img, np.float32)[None] / 255.0 * 2.0 - 1.0     # try a [-1,1] range
+        ie = tf.lite.Interpreter(model_path=os.path.join(a.out, "encoder.tflite")); ie.allocate_tensors()
+        ie.set_tensor(ie.get_input_details()[0]["index"], x); ie.invoke()
+        z = ie.get_tensor(ie.get_output_details()[0]["index"])
+        idd = tf.lite.Interpreter(model_path=os.path.join(a.out, "decoder.tflite")); idd.allocate_tensors()
+        idd.set_tensor(idd.get_input_details()[0]["index"], z); idd.invoke()
+        y = idd.get_tensor(idd.get_output_details()[0]["index"])
+        mse = float(np.mean(((y - x) / 2.0) ** 2))
+        print("lo/hi", float(z[0, 0, 0, 6]), float(z[0, 0, 0, 7]), "round trip PSNR %.2f dB" % (10 * np.log10(1.0 / mse)))
+        Image.fromarray(np.uint8(np.clip((y[0] + 1) / 2 * 255, 0, 255))).save(os.path.join(a.out, "check_roundtrip.png"))
+
+
+if __name__ == "__main__":
+    main()

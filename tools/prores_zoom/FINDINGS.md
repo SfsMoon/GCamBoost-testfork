@@ -343,3 +343,17 @@ Five TPU models (built for G5) would need G3 replacements. The CPU model, the np
 
 - `sample` = concat(x_t [0:8], encoder latent z [8:16]); the UNet output is **v** (v-prediction). With `v = (sqrt(ab)*x_t - z)/sqrt(1-ab)` the photo shows the clean stub round trip with the marker; the epsilon version gives noise.
 - Both the scaled_linear and the linear guess leave the same latent-sized grain (~10% noise). A DDIM simulation says a cosine-type native schedule explains that best. `unet_v_auto` needs no schedule: it estimates a, b in x_t = a*z + b*noise from the latent (a = <x_t,z>/<z,z>, b = std(x_t - a*z)).
+
+## Real models: TAESD and Real-ESRGAN compact
+
+- TAESD (`make_taesd_pipeline.py`) runs fully on the G3 TPU (`edgetpu-custom-op-2`). The on-device compile time grows fast with resolution:
+
+  | variant | TAESD inside | encoder compile | decoder compile | result |
+  |---|---|---|---|---|
+  | h4 | 256² | 2.5 s | 1.4 s | photo in ~10 s; text visibly garbled |
+  | h2 | 512² | 13 s | 136 s | photo ~2.5 min after the shot; readable text, soft at 1:1 |
+  | h1 | 1024² | ? | ? | never finished ("processing HDR+" forever) |
+
+- The ODC compile cache (`Successfully read from compilation cache`) persists across GCam restarts (`unet_v_auto` was read from it), so the compile cost is paid once per model file. The inference itself (encoder + 6 UNet steps + decoder + seg) takes about 1.5 s with h2.
+- With `unet_v_auto` the "diffusion" is an identity in latent space, so the pipeline is a lossy codec around whatever the encoder/decoder do. At 30x (the current final-photo FOV) it can only lose detail compared to the plain shot; the gain belongs to >30x crops (at 100x the 48 MP 5x tele holds ~400 px of real detail across the frame).
+- `make_esr_pipeline.py`: the latent carries a plain 256² YCbCr 4:2:0 picture (luma 2x2 space-to-depth in ch 0..3, Cb/Cr in 4/5, min/max in 6/7), and the decoder runs Real-ESRGAN compact x4 (`realesr-general-x4v3`, BSD-3) to 1024². `pth_load.py` reads the .pth without torch. CPU round trip on a test image: 28.8 dB (dn 1.0), 31.6 dB (dn 0.5); a DDIM simulation with the cosine schedule leaves 0.007 RMS latent error. Package: `stubs/centaur_esr.zip` (`esr/` = dn 1.0, `esrdn/` = dn 0.5).
