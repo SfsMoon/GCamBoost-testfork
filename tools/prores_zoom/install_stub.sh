@@ -26,7 +26,7 @@ unet fc68b16d5af9b02f1ac69264e69783b4bf686544 3897d53fa32be51cec0d66356605aae797
 
 if [ ! -s "$LIST" ]; then
   echo "hashing GCam files over 1 MB (takes a minute)..."
-  HASHES=$(su -c "find /data/data/$PKG/files /data/user_de/0/$PKG -type f -size +2048 -exec sha1sum {} + 2>/dev/null")
+  HASHES=$(su -c "find /data/data/$PKG /data/user_de/0/$PKG /data/media/0/Android/data/$PKG /data/system/blobstore -type f -size +2048 -exec sha1sum {} + 2>/dev/null")
   : > "$LIST"
   while read -r role a b; do
     p=$(echo "$HASHES" | awk -v a="$a" -v b="$b" '$1==a || $1==b {print $2; exit}')
