@@ -13,12 +13,21 @@ UNet variants, to learn how the native scheduler combines its output:
   unet_lo      output = sample[..., 0:8]
   unet_hi      output = sample[..., 8:16]
 
+Scheduler-calibration UNets: the output is chosen so that, if the guess about
+the prediction type and noise schedule is right, the denoised latent equals
+sample[..., 8:16] (assumed to be the encoder latent); the photo then shows the
+clean stub round trip with the magenta marker.
+  unet_v_sl    v-prediction, SD "scaled_linear" betas (0.00085..0.012)
+  unet_v_lin   v-prediction, linear betas (0.0001..0.02)
+  unet_eps_sl  epsilon-prediction, scaled_linear
+
 Usage: python make_stub_pipeline.py OUT_DIR [--k 1.0]
 """
 import argparse
 import os
 import tempfile
 
+import numpy as np
 import tensorflow as tf
 from tensorflow.lite.python import schema_py_generated as S
 import flatbuffers
@@ -174,6 +183,36 @@ def main():
                 return {"output_0": f(sample) + keep(encoder_hidden_states, timesteps)}
             return u
         models[name] = patch(convert(make(f), unet_specs))
+
+    # log(alpha_bar(t)) as a polynomial in t/1000, so the graph needs only
+    # elementwise ops on the scalar timestep (no GATHER on the TPU)
+    def ab_poly(betas, deg=7):
+        t = np.arange(1000)
+        lab = np.cumsum(np.log1p(-betas))
+        c = np.polyfit(t / 1000.0, lab, deg)
+        assert np.abs(np.polyval(c, t / 1000.0) - lab).max() < 1e-3
+        return [float(x) for x in c]
+    sched = {"sl": ab_poly(np.linspace(0.00085 ** 0.5, 0.012 ** 0.5, 1000) ** 2),
+             "lin": ab_poly(np.linspace(0.0001, 0.02, 1000))}
+
+    def make_cal(coef, pred):
+        def u(encoder_hidden_states, sample, timesteps):
+            x = timesteps / 1000.0
+            lab = tf.zeros_like(x)
+            for c in coef:
+                lab = lab * x + c
+            ab = tf.exp(lab)
+            sa, s1 = tf.sqrt(ab), tf.sqrt(tf.maximum(1.0 - ab, 1e-6))
+            xt, x0 = sample[..., 0:8], sample[..., 8:16]
+            if pred == "v":
+                out = (sa * xt - x0) / s1
+            else:
+                out = (xt - sa * x0) / s1
+            return {"output_0": out + 1e-20 * tf.reduce_mean(encoder_hidden_states)}
+        return u
+    for name, coef, pred in [("unet_v_sl", sched["sl"], "v"), ("unet_v_lin", sched["lin"], "v"),
+                             ("unet_eps_sl", sched["sl"], "eps")]:
+        models[name] = patch(convert(make_cal(coef, pred), unet_specs))
 
     for n, buf in models.items():
         m = S.Model.GetRootAsModel(buf, 0)
