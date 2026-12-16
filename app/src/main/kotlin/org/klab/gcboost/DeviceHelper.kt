@@ -52,6 +52,10 @@ object DeviceHelper {
         }
     }
 
+    fun isHundredXZoomEnabledForDevice(): Boolean {
+        return getDeviceFlags().any { group -> group === Flags.fHundredXZoom }
+    }
+
     fun isPortraitZoomEnabledForDevice(): Boolean {
         return getDeviceFlags().any { group ->
             group === Flags.fMantisPortrait
