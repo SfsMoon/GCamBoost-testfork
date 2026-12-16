@@ -217,6 +217,28 @@ So the missing rio-style headers in centaur are explained by its **quantization 
 G5. `make_quant_tests.py` builds the same small net as int8 / a16w8 / dynw8 / fp16, and
 `compile_all.sh` compiles them on the phone. The compiled builds show which scheme packs like centaur.
 
+## Quantization-scheme tests, round 1 (`make_quant_tests.py`, compiled for rio and buenos)
+
+Parameter section sizes for the same net (403,712 int8 weight bytes):
+int8 465,920 · a16w8 422,144 · dynw8 525,312 · fp16 826,880.
+
+* **int8** and **a16w8**: 8-bit weights (`^0x80`), layout B with 4-byte chunks, and runs of 32 × int32 `128` in
+  the group headers (168 and 70 runs).
+* **dynw8** (dynamic-range): the compiler **dequantizes the weights to fp16** (`w*scale`, exact). Groups of
+  32 channels start with a 128 B header of 32 float32 biases, then 32 × I fp16 values in 4-byte chunks. No
+  `128` runs, but the weights are 16-bit, so this does not match centaur.
+* **fp16**: no `128` runs.
+* None of them matches centaur's signature: magnitude autocorrelation peaking at multiples of 64, 8-bit,
+  no headers.
+* Centaur's DWS0 carries **no `gchips.*` compiler string**, and its TFLite description is "MLIR Converted",
+  so it was most likely built with Google's internal (server-side) pipeline, not this compiler.
+* The small centaur sections still factor as O×(I+4) (640×324, 1280×644, 2560×1284), but there are no
+  int32 bias blocks in them.
+
+Round 2 (`make_quant_tests2.py`) uses UNet-sized layers and per-tensor vs per-channel scales. The models
+are shipped with zeroed weights plus a manifest, and `fill_weights.py` refills them on the phone with
+`random.Random(seed).randbytes`. That keeps the zip at 149 KB, under the ~7 MB Drive connector limit.
+
 ## What this means
 
 * A G5 program can't run on G3 (different chip). It has to be recompiled.
