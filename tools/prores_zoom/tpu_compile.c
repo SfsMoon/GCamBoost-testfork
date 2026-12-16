@@ -9,10 +9,11 @@
 //                                char** out_status_string); // "OK" on success
 // serialized_options is a protobuf (empty = defaults).
 //
-// Build in Termux:  pkg install clang && clang -O2 -o tpu_compile tpu_compile.c -ldl
+// Build in Termux:  pkg install clang && clang -O2 -rdynamic -fno-omit-frame-pointer -o tpu_compile tpu_compile.c -ldl
 // Run:              ./tpu_compile model.tflite out.bin [libpath] [options.bin] [flags]
 // Copy the library into $HOME first: dlopen of /vendor libs is blocked for app processes.
 
+#define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -22,6 +23,57 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+// --- exit() trap -------------------------------------------------------------
+// The compiler silently calls exit(1) on some failures. With -rdynamic our
+// exit()/_exit() override libc's for the dlopen'ed library, so we can print
+// where the call came from (offsets are relative to the library base, ready
+// to look up in a disassembler).
+#include <stdint.h>
+#include <sys/syscall.h>
+
+static void print_frame(int n, void* pc) {
+  Dl_info info;
+  if (pc && dladdr(pc, &info) && info.dli_fname) {
+    const char* base = strrchr(info.dli_fname, '/');
+    fprintf(stderr, "  #%02d %s+0x%lx", n, base ? base + 1 : info.dli_fname,
+            (unsigned long)((char*)pc - (char*)info.dli_fbase));
+    if (info.dli_sname) fprintf(stderr, " (%s)", info.dli_sname);
+    fprintf(stderr, "\n");
+  } else {
+    fprintf(stderr, "  #%02d %p\n", n, pc);
+  }
+}
+
+static void trap_report(const char* what, int code, void* ra) {
+  fprintf(stderr, "\n[trap] %s(%d) called\n", what, code);
+  print_frame(0, ra);
+  // Walk the frame-pointer chain (arm64: [fp] = prev fp, [fp+8] = lr).
+  uintptr_t* fp = (uintptr_t*)__builtin_frame_address(0);
+  for (int i = 1; i < 40 && fp; i++) {
+    uintptr_t* next = (uintptr_t*)fp[0];
+    uintptr_t lr = fp[1] & 0x0000ffffffffffffULL;  // strip PAC bits
+    if (!lr) break;
+    print_frame(i, (void*)(lr - 4));
+    if (next <= fp || (uintptr_t)next - (uintptr_t)fp > (1 << 24)) break;
+    fp = next;
+  }
+  fflush(stderr);
+  fflush(stdout);
+}
+
+void exit(int code) {
+  trap_report("exit", code, __builtin_return_address(0));
+  syscall(SYS_exit_group, code);
+  __builtin_unreachable();
+}
+
+void _exit(int code) {
+  trap_report("_exit", code, __builtin_return_address(0));
+  syscall(SYS_exit_group, code);
+  __builtin_unreachable();
+}
+// -----------------------------------------------------------------------------
 
 typedef int (*compile2_fn)(int, size_t, const void*, size_t, int, int*, size_t*, char**);
 typedef int (*filter_ver_fn)(void);
