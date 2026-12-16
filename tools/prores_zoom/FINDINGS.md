@@ -133,6 +133,13 @@ int CompileTfliteFlatbuffer2(int input_fd, size_t input_size,   // mmap'ed model
 
 The string fields are 1 `model_token`, 2 `cache_dir`, 14 `plaintext_model_token`, 15 `public_model_id`.
 
+With `18 10` the compiler gets through compilation (about 1–2 s for small models). It then fails with
+`INTERNAL: Failed to create a file descriptor of the compiled model. errno: Permission denied`
+(file.cc:95). The output goes to `open(JoinPath(cache_dir, model_token + "_" + <hash>), O_RDWR|O_CREAT, 0600)`
+(0x7f7770, called from 0x7f82e8). An empty `cache_dir` falls back to `/data/vendor/edgetpu/cache/`, which an
+app cannot write to. The fix is to also pass field 2 = a writable directory: `opts_rio_termux.pb` is
+`12 2b "/data/data/com.termux/files/home/tpu/cache/" 18 10`. The compiled file also stays in that directory.
+
 ## What this means
 
 * A G5 program can't run on G3 (different chip). It has to be recompiled.
