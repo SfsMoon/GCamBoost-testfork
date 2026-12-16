@@ -200,6 +200,12 @@ def scan_blob(path, data, report):
     if models:
         entry["tflite"] = models
 
+    # Small config/manifest files (e.g. MDD manifests for "centaur"): keep
+    # their printable strings, they hold file names, URLs, sizes and hashes.
+    if len(data) <= 64 * 1024 and (kw or entry.get("name_hit")) and not models:
+        strings = [s.decode() for s in re.findall(rb"[\x20-\x7e]{4,}", data)]
+        entry["strings"] = strings[:200]
+
     interesting = (models or entry.get("name_hit")
                    or (kw and lower.endswith(MODEL_EXT + (".so",)))
                    or (lower.endswith(MODEL_EXT) and len(data) >= MIN_BLOB))
@@ -248,6 +254,8 @@ def print_report(report):
         print(f"{e['path']}  [{human(e['size'])}]")
         if e.get("keywords"):
             print("  keywords:", ", ".join(f"{k}x{v}" for k, v in e["keywords"].items()))
+        for st in e.get("strings", []):
+            print("  |", st)
         for m in e.get("tflite", []):
             print(f"  -- TFLite @0x{m['offset']:x}  schema v{m['version']}  "
                   f"buffers {human(m['buffer_bytes'])}"

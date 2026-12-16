@@ -22,7 +22,7 @@ ME="$(id -u):$(id -g)"
 grab_log() {
   echo "[*] logcat (current buffer, filtered)"
   su -c "logcat -d -b main,system,crash" 2>/dev/null \
-    | grep -iE "centaur|boba|jelly|darwinn|edgetpu|tpu|litert|tflite|dispatch|GoogleCamera.*(FATAL|crash)|AndroidRuntime|DEBUG.*Abort|libc.*Fatal" \
+    | grep -iE "centaur|boba|jelly|zoomplus|darwinn|edgetpu|\btpu\b|litert|\btflite\b|DISPATCH_OP|LiteRtDispatch|MobileDataDownload|\bMDD\b|GoogleCamera.*(FATAL|crash)|AndroidRuntime|DEBUG.*Abort|libc.*Fatal" \
     > "$OUT/logcat_filtered.txt"
   echo "    $(wc -l < "$OUT/logcat_filtered.txt") lines -> $OUT/logcat_filtered.txt"
 }
