@@ -208,6 +208,15 @@ Same compiler build `gchips.20260810.1.004` as on the P8P, with the same depende
 * `fetch_p10_compiler.py` builds the lib on the phone. It range-downloads only the vendor.img
   deflate stream (stops after ~421 MB), maps the file's ext4 blocks and checks the sha256.
 
+## Weight packing does not depend on the chip
+
+`enet_buenos.bin` (Pixel 10 compiler, `buenos_a0`, 6,109,824 B) has a 5,202,368 B parameter section
+that is **byte-identical** to the one in `enet_rio.bin`. The two builds differ only in the program
+and section layout. On `selfie_buenos.bin`, `rio_layout.py` gives the same 57.55 % as on rio.
+So the missing rio-style headers in centaur are explained by its **quantization scheme**, not by
+G5. `make_quant_tests.py` builds the same small net as int8 / a16w8 / dynw8 / fp16, and
+`compile_all.sh` compiles them on the phone. The compiled builds show which scheme packs like centaur.
+
 ## What this means
 
 * A G5 program can't run on G3 (different chip). It has to be recompiled.
