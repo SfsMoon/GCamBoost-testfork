@@ -239,6 +239,27 @@ Round 2 (`make_quant_tests2.py`) uses UNet-sized layers and per-tensor vs per-ch
 are shipped with zeroed weights plus a manifest, and `fill_weights.py` refills them on the phone with
 `random.Random(seed).randbytes`. That keeps the zip at 149 KB, under the ~7 MB Drive connector limit.
 
+## Quantization-scheme tests, round 2 (UNet-sized layers, per-channel vs per-tensor)
+
+Parameter overhead over the raw 6,041,600 weight bytes: int8_pc 183,040 · int8_pt 26,880 ·
+a16w8_pc 48,640 · **a16w8_pt 7,680**.
+
+* **Per-tensor removes every int32 `128` run** (0 in int8_pt and a16w8_pt). Weights are still `^0x80`.
+* a16w8_pt uses layout B everywhere (4-byte chunks, 32 channels). int8_pt uses layout A for the Linear
+  layers (16-byte chunks) and B for the 3x3 conv.
+* So "8-bit, no headers" in centaur fits **per-tensor** weight quantization.
+
+### Centaur tiling (strong hypothesis, no ground truth yet)
+
+* Even and odd bytes have the same distribution (std ≈ 10–21, mean ≈ 0 after −128), so the values are
+  8-bit, not 16-bit. Bytes in the same pair have correlated magnitude (0.12–0.35), and the correlation
+  drops for larger groups. So the chunk is 2 bytes per channel.
+* Channel-consistency test (`centaur_tiling_probe.py`, per-input normalised): **groups of 32 output
+  channels** win clearly in every section tested (0.92 / 0.88 / 0.76, against 0.33–0.73 for 8 / 64 / 128).
+* 2-byte chunks × 32 channels = the observed **64-byte rows**.
+* Small sections: O×I weights (2560×1280, 1280×640, 640×320) score best with the extra 4 B/channel
+  at the **end** of the section. What those 4 bytes hold is unknown: they are not float32 or int32 bias.
+
 ## What this means
 
 * A G5 program can't run on G3 (different chip). It has to be recompiled.
