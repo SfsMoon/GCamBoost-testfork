@@ -5,7 +5,7 @@
 #   install_stub.sh DIR [UNET]      DIR holds seg/aux/encoder/decoder/<UNET>.tflite
 #                                   UNET defaults to unet_zero
 #
-# The first run finds the MDD files by their original sha1 name or size and
+# The first run finds the MDD files by a tensor name only that model has and
 # saves the paths to ~/centaur_paths.txt; later runs reuse that list, so you can
 # swap the UNet variant again and again. Content is written with `cat >`, which
 # keeps the owner and SELinux label of the original file.
@@ -15,19 +15,28 @@ UNET=${2:-unet_zero}
 PKG=com.google.android.GoogleCamera
 LIST=$HOME/centaur_paths.txt
 
-# role  sha1-name                                  original size
-ROLES="seg     31d5348247af6a4e90d067c61ee1022b8a229b84 9987776
-aux     df87d79cdd3dca88ecd8b566c469ca3fbaa09546 2110272
-encoder 3721f30e4f91d766ece23a4baddc4d5a2879a3cf 21915072
-decoder a4f6287518d2ae8fccd0c482672c097ae18a4b96 45880000
-unet    fc68b16d5af9b02f1ac69264e69783b4bf686544 938529728"
+# role -> a string only that model's tflite contains (signature key / tensor name)
+ROLES="seg skin_probability_mask
+aux serving_default_source:0
+encoder serving_default_image_inputs:0
+decoder serving_default_latents:0
+unet serving_default_encoder_hidden_states:0"
 
 if [ ! -s "$LIST" ]; then
-  echo "searching MDD files..."
+  echo "searching MDD files (by content, takes a minute)..."
+  CAND=$(su -c "find /data/data/$PKG /data/user_de/0/$PKG -type f -size +2048 2>/dev/null")
   : > "$LIST"
-  while read -r role sha size; do
-    p=$(su -c "find /data/data/$PKG /data/user_de/0/$PKG -type f \( -name '*$sha*' -o -size ${size}c \) 2>/dev/null" | head -1)
-    if [ -z "$p" ]; then echo "NOT FOUND: $role ($sha, $size B)"; rm -f "$LIST"; exit 1; fi
+  while read -r role key; do
+    p=""
+    for f in $CAND; do
+      case "$f" in *.so|*.apk|*.dex|*.odex|*.vdex|*.art) continue;; esac
+      if su -c "$PREFIX/bin/grep -q -a -F '$key' '$f'"; then p=$f; break; fi
+    done
+    if [ -z "$p" ]; then
+      echo "NOT FOUND: $role ($key). Files over 1 MB:"
+      su -c "ls -la $CAND" 2>/dev/null
+      rm -f "$LIST"; exit 1
+    fi
     echo "$role $p" >> "$LIST"
   done <<< "$ROLES"
 fi
