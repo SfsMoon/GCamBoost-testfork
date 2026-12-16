@@ -5,6 +5,22 @@ Experimental. Goal: run the Pixel 10 Pro "Pro Res Zoom" model (flags
 
 ## Step 1: find the model and see what form it ships in
 
+### On the phone (Termux + root)
+
+```sh
+pkg install -y python python-numpy git
+pip install tflite
+git clone -b claude/beautiful-bohr-cno04l https://github.com/SfsMoon/GCamBoost-testfork
+bash GCamBoost-testfork/tools/prores_zoom/termux_collect.sh
+```
+
+It copies the installed GCam APKs and any big files from GCam's data dirs,
+lists TPU/NN libraries in `/vendor`, scans everything and saves the results
+in `~/prz_report/`. To catch a crash: enable the 100x flags, reproduce the
+crash, then run `bash termux_collect.sh --log`.
+
+### On a PC
+
 ```sh
 pip install tflite numpy
 python3 scan_gcam.py GoogleCamera.apk          # or .apks/.xapk/dir/model file
