@@ -68,13 +68,15 @@ class CameraHook(private val module: MainHook) {
                     module.hookMethod(method).intercept { chain ->
                         val flagName = getNameFromFlagObject(chain.args[0])
                         if (flagName != null) {
-                            if (DeviceHelper.isTargetFlag(flagName)) {
+                            val result = if (DeviceHelper.isTargetFlag(flagName)) {
                                 true
                             } else if (DeviceHelper.isTargetFalseFlag(flagName)) {
                                 false
                             } else {
                                 chain.proceed()
                             }
+                            traceFlag(flagName, result)
+                            result
                         } else {
                             chain.proceed()
                         }
@@ -84,11 +86,13 @@ class CameraHook(private val module: MainHook) {
                         val flagName = getNameFromFlagObject(chain.args[0])
                         if (flagName != null) {
                             val targetFloat = DeviceHelper.getTargetFloatFlag(flagName)
-                            if (targetFloat != null) {
+                            val result = if (targetFloat != null) {
                                 targetFloat
                             } else {
                                 chain.proceed()
                             }
+                            traceFlag(flagName, result)
+                            result
                         } else {
                             chain.proceed()
                         }
@@ -98,17 +102,29 @@ class CameraHook(private val module: MainHook) {
                         val flagName = getNameFromFlagObject(chain.args[0])
                         if (flagName != null) {
                             val targetInt = DeviceHelper.getTargetIntFlag(flagName)
-                            if (targetInt != null) {
+                            val result = if (targetInt != null) {
                                 targetInt
                             } else {
                                 chain.proceed()
                             }
+                            traceFlag(flagName, result)
+                            result
                         } else {
                             chain.proceed()
                         }
                     }
                 }
             }
+        }
+    }
+
+    // Logs each centaur / 100x related flag once, with the value GCam ends up seeing.
+    private val tracedFlags = HashSet<String>()
+    private val traceRegex = Regex("centaur|boba|jelly|zoomplus|gldm|pixelsynth", RegexOption.IGNORE_CASE)
+
+    private fun traceFlag(name: String, value: Any?) {
+        if (traceRegex.containsMatchIn(name) && synchronized(tracedFlags) { tracedFlags.add(name) }) {
+            module.logMessage(Log.INFO, "GCamBoost", "flag $name -> $value")
         }
     }
 

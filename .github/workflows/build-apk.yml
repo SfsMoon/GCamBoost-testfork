@@ -1,0 +1,28 @@
+name: Build APK
+
+# Builds a debug APK of the module on every push to a claude/** test branch
+# (or by hand from the Actions tab). The APK is attached to the run as an artifact.
+on:
+  push:
+    branches: ['claude/**']
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Build debug APK
+        # Uses the Android SDK that ships with the GitHub runner image.
+        run: bash ./gradlew --no-daemon assembleDebug -Dorg.gradle.jvmargs=-Xmx4g
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GCamBoost-debug-${{ github.sha }}
+          path: app/build/outputs/apk/debug/*.apk
