@@ -169,6 +169,30 @@ With `opts_rio_termux.pb` the P8P compiler produced `rio_a0` packages for two kn
   conv, ~1.4 KB, are missing). For selfie, 57.5 % match (all fp16 1x1 convs). Still open:
   fp16 3x3 conv, fp16 depthwise, and the 1x1 convs inside its attention blocks.
 
+## Centaur UNet (buenos_b0): first look with the rio decoder
+
+The raw DGC0 package is 938,528,576 B. Its `f6` is a table of 26 `{u64 offset, u64 size}` sections,
+from 89,400,960 B to EOF. (The vector length word reads 732, but there are only 26 entries; the
+table bodies come right after the offsets.)
+
+* Sections 0–24 hold only 8-bit weights (bytes centred on 128). Big sections alternate with
+  repeating small ones of 3,287,040 / 824,320 / 207,360 B (= 2560×1284, 1280×644, 640×324),
+  probably one small block per UNet level.
+* Section 25 (68 MB, 73 % zero bytes) looks like the program / control data.
+* The first 89 MB (after ~1.5 MB of DWS0/headers) is also mostly 8-bit weights.
+* **No rio-style group headers anywhere**: not a single run of int32 `128`, and no float
+  multiplier/bias blocks next to the weights. The weights are 8-bit, but requant data is
+  stored elsewhere, or the model is weight-only quantized.
+* Inside a section the bytes form **64-byte rows**. The magnitude autocorrelation peaks at
+  multiples of 64. Column means are flat (cv ≈ 0.02–0.05), while row means vary a lot and change
+  slowly (lag-1 corr ≈ 0.9). That reads as one row = 64 consecutive inputs of one output channel,
+  with several rows per channel (e.g. 10 rows = 640 B in section 19).
+
+Conclusion: the G5 packing is different from what the P8P compiler emits for rio, so the rio
+decoder does not apply directly. A ground-truth G5 build of a known model is needed: the Pixel 10
+`libedgetpu_tflite_compiler.so` (from a factory image's vendor partition) should run on the P8P
+CPU with a buenos `chip_type`.
+
 ## What this means
 
 * A G5 program can't run on G3 (different chip). It has to be recompiled.
