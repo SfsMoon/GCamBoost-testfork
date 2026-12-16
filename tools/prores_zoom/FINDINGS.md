@@ -31,6 +31,13 @@ Diffusion 2.x-style UNet; latent has 8 channels, UNet input is 16 channels
 (noisy latent + latent of the low-res crop). Around 900 MB of weights, which
 fits ~0.9B params at int8.
 
+Internal names (from `dgc_inventory.py`):
+
+* denoiser: `l8_c320_pixelsynth_model_soup_consistency_xid164763668_denoiser`
+* VAE: `20250522_acat_search_c32_student_vae_latent_128x128x8_fp16_{encoder,decoder}` (fp16)
+* segmentation: `picko_titan_100xzoom_v2_ih640iw640_20250527`
+* small net: `20250320_MLPD_384x256_192x128_2M`
+
 ## TPU blob format
 
 The single `edgetpu-custom-op` holds: flatbuffer wrapper (version 25) →
@@ -39,6 +46,11 @@ The single `edgetpu-custom-op` holds: flatbuffer wrapper (version 25) →
 * **DWS0** workload: chip string **`buenos_b0`** (Tensor G5), ops
   `dwg_tpu_offload_async` / `dwg_barrier`, the TPU program bitstream.
 * **DGD0** data: parameter blobs (`main_STAND_ALONE_params_Group_*`).
+
+Pixel 8 Pro models (p23 splits) use the same DGC0/DWS0/DGD0 family with chip
+**`rio_a0`** (Tensor G3), wrapper version 16 and compiler `6.13.0`, but pack the
+weights differently: DGD0 is empty, and the weights sit in a chunk table at
+the DGC0 level. G5 builds use wrapper version 25 and keep the weights in DGD0.
 
 Not the Coral `DWN1` executable format, so there's no public schema. `dgc_dump.py`
 walks it generically.
