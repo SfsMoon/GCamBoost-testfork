@@ -73,6 +73,26 @@ The small ones to start with: `siamese_fe` (0.25 / 0.57 MB), `siamese_end2end`,
 `lancet_alpha_v2` (uint8 2x upscaler, ~1 MB), `cyclops_tpu` (small UNet, ~0.8 MB),
 `midasnet_mobilenetv2_..._fp16` (fp16 weights, ~8 MB).
 
+## Weights are stored the same way on G3 and G5
+
+`pair_diff.py` on rio_a0 vs buenos_b0 builds of the same network:
+
+| network | biggest shared run | share of rio build |
+|---|---|---|
+| siamese_fe | 101,972 B (float32 weights) | 50% |
+| siamese_end2end | 101,972 + 23,570 + 22,592 + ... | 43% |
+| lancet_alpha_v2 | 41,284 B, plus many 896 B blocks | 24% |
+| cyclops_tpu | 233,472 B (uint8 weights, centred at 128) | 33% |
+
+Each run shows up only in its own network, so it isn't shared runtime code.
+The compiler writes the parameter bytes the same way for both chips; what differs
+is the program (instruction stream) and the container layout around it.
+
+Weight dtypes in the centaur blobs (byte statistics):
+
+* UNet denoiser: 8-bit (bytes centred at 128), ~0.9B params
+* VAE decoder/encoder: bf16 (high bytes 0x3d/0xbd)
+
 ## What this means
 
 * A G5 program can't run on G3 (different chip). It has to be recompiled.
