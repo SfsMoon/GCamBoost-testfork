@@ -140,6 +140,35 @@ With `18 10` the compiler gets through compilation (about 1–2 s for small mode
 app cannot write to. The fix is to also pass field 2 = a writable directory: `opts_rio_termux.pb` is
 `12 2b "/data/data/com.termux/files/home/tpu/cache/" 18 10`. The compiled file also stays in that directory.
 
+## rio_a0 output of the on-device compiler (ground truth)
+
+With `opts_rio_termux.pb` the P8P compiler produced `rio_a0` packages for two known models:
+`efficientnet_lite0.tflite` (int8, 5.4 MB → 5,375,808 B) and `selfie_multiclass_256x256.tflite`
+(float32, 16.4 MB → 8,519,360 B). The output is a raw `DGC0` package, not wrapped in a TFLite file
+(`dgc_dump.py` now reads it directly):
+
+* DWS0: chip `rio_a0`, compiler string `gchips.20260810.1.004` (GCam's p23 models say `6.13.0`),
+  I/O names `images`/`Softmax`, `main_STAND_ALONE_inst_Group_0_0_0_0_0` and
+  `main_STAND_ALONE_params_Group_0_0_0_0_0`, ops `dwg_tpu_offload_async` + `dwg_barrier`.
+* DGD0 is empty (36 B). The DGC0 `f7` table holds `{offset, size}` sections: for enet
+  `{8192, 165248}` (instructions) and `{173440, 5202368}` (parameters). They end exactly at EOF.
+
+### rio_a0 weight packing (`rio_layout.py`)
+
+* int8 is stored as `uint8 = int8 ^ 0x80`. float32 weights are converted to **fp16** (not bf16).
+* **Layout A** (1x1 conv, input bytes a multiple of 16): groups of 8 output channels. For each
+  16-byte input chunk the 8 channels follow each other (8 × 16 = 128 B). Each group has a header in
+  front of it: 384 B for int8, 128 B for fp16.
+* **Layout B** (small-input conv, depthwise, FC): groups of 32 output channels (16 for depthwise),
+  4-byte input chunks, input padded to a multiple of 4. Each group has a 12 B/channel header (4 B/ch for FC).
+* The int8 group header (384 B, 8 channels) holds:
+  * the per-channel float32 requant multiplier `in_scale * w_scale / out_scale`, as 2 × (4 floats + 12 zero floats);
+  * the raw int32 bias, in the same 4 + 12 pattern;
+  * 32 × int32 `128`.
+* Coverage: enet **99.97 %** of weight bytes match exactly (only the 3x3 stem conv and one 32→16
+  conv, ~1.4 KB, are missing). For selfie, 57.5 % match (all fp16 1x1 convs). Still open:
+  fp16 3x3 conv, fp16 depthwise, and the 1x1 convs inside its attention blocks.
+
 ## What this means
 
 * A G5 program can't run on G3 (different chip). It has to be recompiled.

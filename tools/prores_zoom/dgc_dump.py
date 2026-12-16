@@ -8,15 +8,17 @@ custom_options hold a flatbuffer wrapper -> DGC0 package, which contains:
 No schema is public, so this walks the flatbuffers generically and guesses
 field types. Field meanings are our own reverse-engineering notes.
 
-Usage: python3 dgc_dump.py model.tflite [max_depth]
+Usage: python3 dgc_dump.py model.tflite|package.bin [max_depth]
+A raw DGC0 package (what the on-device compiler outputs) is accepted too.
 """
 import struct
 import sys
 
+tflite = None
 try:
     import tflite
 except ImportError:  # pragma: no cover
-    sys.exit("pip install tflite numpy")
+    pass
 
 
 def u32(b, o): return struct.unpack_from("<I", b, o)[0]
@@ -91,6 +93,13 @@ def main():
     path = sys.argv[1]
     maxd = int(sys.argv[2]) if len(sys.argv) > 2 else 5
     data = open(path, "rb").read()
+    if data[4:8] == b"DGC0":
+        out = [f"raw DGC0 package: {len(data)} bytes"]
+        walk(data, u32(data, 0), 0, maxd, set(), out)
+        print("\n".join(line[:200] for line in out))
+        return
+    if tflite is None:
+        sys.exit("pip install tflite numpy")
     sg = tflite.Model.GetRootAs(data, 0).Subgraphs(0)
     op = sg.Operators(0)
     co = op.CustomOptionsAsNumpy().tobytes()
