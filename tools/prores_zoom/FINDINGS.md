@@ -193,6 +193,21 @@ decoder does not apply directly. A ground-truth G5 build of a known model is nee
 `libedgetpu_tflite_compiler.so` (from a factory image's vendor partition) should run on the P8P
 CPU with a buenos `chip_type`.
 
+## Pixel 10 Pro compiler (G5 ground truth)
+
+Source: factory image `blazer-cp4a.261205.008.b3`, `vendor.img` (ext4),
+`/vendor/lib64/libedgetpu_tflite_compiler.so`. Size 78,952,904 B, sha256 `fc53225f…`.
+Same compiler build `gchips.20260810.1.004` as on the P8P, with the same dependencies
+(libc/libm/libdl/liblog).
+
+* The chip_type → config jump table is the same as on the P8P
+  (0 v1, 3 v2, 4 v3, 5 v3_1, 11 v4, 14 v5, 16 v6, **24 v7**, 26 v8, 31 v9).
+* The only embedded config is **`v7_config.binarypb`** (7,566 B). So buenos (G5) = `chip_type 24`.
+  (The P8P lib embeds only v6 = 16 = rio.)
+* `opts_buenos_termux.pb` = `cache_dir ~/tpu/cache_g5/` + `chip_type 24` (`12 2e … 18 18`).
+* `fetch_p10_compiler.py` builds the lib on the phone. It range-downloads only the vendor.img
+  deflate stream (stops after ~421 MB), maps the file's ext4 blocks and checks the sha256.
+
 ## What this means
 
 * A G5 program can't run on G3 (different chip). It has to be recompiled.
