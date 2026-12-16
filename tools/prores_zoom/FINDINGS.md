@@ -119,6 +119,20 @@ int CompileTfliteFlatbuffer2(int input_fd, size_t input_size,   // mmap'ed model
 
 `tpu_compile.c` wraps it for Termux.
 
+### Why it silently exits(1) with empty options
+
+* `CompilerServiceOptions` (parse table header at 0x38e6768: max field 19, 18 fields,
+  skipmap32 0xfff80008, so field 4 is absent) has a varint **field 3 = chip_type**
+  (stored at +0x48).
+* The compiler maps chip_type to an embedded config (`0x1247560`):
+  0→v1, 3→v2, 4→v3, 5→v3_1, 11→v4, 14→v5, **16→v6**, 24→v7, 26→v8, 31→v9.
+* The Pixel 8 Pro build embeds only **`v6_config.binarypb`**, so it can only target
+  chip_type 16 (rio). Any other value (empty options → default) goes to a shared
+  stub at `0x808450` that does `_exit(1)` with no message.
+* So the options for rio are the 2 bytes `18 10` (`opts_rio.pb`).
+
+The string fields are 1 `model_token`, 2 `cache_dir`, 14 `plaintext_model_token`, 15 `public_model_id`.
+
 ## What this means
 
 * A G5 program can't run on G3 (different chip). It has to be recompiled.
