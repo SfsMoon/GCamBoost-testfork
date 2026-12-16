@@ -26,7 +26,8 @@ unet fc68b16d5af9b02f1ac69264e69783b4bf686544 3897d53fa32be51cec0d66356605aae797
 
 if [ ! -s "$LIST" ]; then
   echo "hashing GCam files over 1 MB (takes a minute)..."
-  HASHES=$(su -c "find /data/data/$PKG /data/user_de/0/$PKG /data/media/0/Android/data/$PKG /data/system/blobstore -type f -size +2048 -exec sha1sum {} + 2>/dev/null")
+  # GCam may use the MDD service in Play services, whose files live in GMS' data dir.
+  HASHES=$(su -c "{ find /data/data/$PKG /data/user_de/0/$PKG /data/media/0/Android/data/$PKG /data/system/blobstore -type f -size +2048 2>/dev/null; find /data/data/com.google.android.gms /data/user_de/0/com.google.android.gms -type f -size +2048 \\( -path '*datadownload*' -o -path '*mdd*' -o -path '*centaur*' \\) 2>/dev/null; } | while read -r f; do sha1sum \"\$f\"; done")
   : > "$LIST"
   while read -r role a b; do
     p=$(echo "$HASHES" | awk -v a="$a" -v b="$b" '$1==a || $1==b {print $2; exit}')
@@ -45,6 +46,7 @@ while read -r role p; do
   [ "$role" = unet ] && src="$DIR/$UNET.tflite"
   [ -f "$src" ] || { echo "missing $src"; exit 1; }
   su -c "cat '$src' > '$p'"
+  [ "$(su -c "sha1sum '$p'" | cut -d' ' -f1)" = "$(sha1sum "$src" | cut -d' ' -f1)" ] || { echo "WRITE FAILED: $p"; exit 1; }
   echo "$role <- $(basename "$src") ($(stat -c %s "$src") B)"
 done < "$LIST"
 su -c "ls -laZ $(cut -d' ' -f2 "$LIST" | tr '\n' ' ')"
