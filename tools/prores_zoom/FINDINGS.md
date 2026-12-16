@@ -392,9 +392,9 @@ they hold per-channel GroupNorm scale (~0.8–1.0) / shift (~-0.2) and conv bias
 layer that uses them. The bf16 runs between them give each layer's size directly: a 3x3 conv is
 `(Cout/32) * (Cin/2) * 9` rows.
 
-* **GroupNorm with 32 groups confirmed.** The repeated "Z pattern" blocks are block-diagonal matrices of exact 1.0
-  (32 channels × 8 inputs per block for 256 channels, 4 for 128, 2 for 64): a ones matrix that sums the channels of
-  each group, i.e. the GroupNorm statistics done as a matmul. There is one per channel width.
+* **GroupNorm with 8 groups** (corrected; an earlier note said 32). The repeated "Z pattern" blocks are block-diagonal
+  matrices of exact 1.0 that sum the channels of each group (the GroupNorm statistics done as a matmul). Their block
+  size is C/8 (32/16/8/4 for C = 256/128/64/32), so there are always 8 groups. There is one per channel width.
 * So this is an **SD-style AutoencoderKL** (GroupNorm-32 + conv3x3 res blocks) with channels **32/64/128/256**
   ("c32") and an 8-channel 128² latent.
 * Decoder, in storage order:
@@ -415,3 +415,30 @@ layer that uses them. The bf16 runs between them give each layer's size directly
 * Stage layer counts don't follow diffusers' `layers_per_block` pattern (the name says "acat_search": an
   architecture-search student), so the exact wiring (which conv has a 1x1 shortcut, how the downsampling is done)
   still has to be pinned down, from the F-block layout or by trial with the encoder→decoder round trip.
+
+### VAE round 3: weight order, small layers, and a no-training test
+
+* **Weight order is g_outer**: `for out-group (32 ch): for input chunk (P inputs): for tap: for sub-row (P/2)`.
+  Explained variance of log block RMS by output/input channel is 0.1–0.28 for g_outer vs 0.01–0.05 for p_outer.
+  P is per layer (2/4/8, found from the tap-energy cross pattern). Inside a chunk, input = sub_row*2 + pair: for the P4
+  layers this gives a clearly stronger correlation between each input channel's weight norm and the GroupNorm γ
+  in front of the layer (|r| 0.26–0.61 vs 0.03–0.38 the other way). For P8 the test is inconclusive (32 inputs only).
+* **No conv biases.** F rows hold only GroupNorm γ/β and the biases of the grouped layers (conv_in, the up convs,
+  the final conv). The copies of the previous γ in front of each new γ/β are padding (the last F block of the decoder is
+  the same γ repeated 10x).
+* **Small layers** (< 32 outputs) pack 16 slots per half-row as `slot = j + 4*o`: up3 (32→128, 16 groups of 8 outputs,
+  tap-major rows, `o = o_lo + 4*half`), the decoder's final conv (32→3: 36 half-rows of 3 outputs × 4 j × 2, tap-major,
+  bias 0.161/0.118/0.102), and the encoder conv_out (1x1 256→8). Checked by which slots share an input profile.
+* **Sub-pixel ups are phase-major** (TF depth_to_space order). The tap energy of every output channel points to its
+  sub-pixel (top-left heavy for phase 0, etc.), and up1/up2/up3 all split cleanly into 4 phase quarters.
+* **Test without training:** freeze the original decoder and optimise only the latent so that it reproduces a photo.
+  As a reference, TAESD (correct decoder, only 4 latent channels) reaches 30 dB in 250 steps and 34 dB in 1000. Our
+  rebuilt decoder reaches 19–21 dB (22.7 at 256²). The pictures have the right structure but show a pixel grid and a
+  colour cast. Wrong depth_to_space order drops it to 14 dB, so the test does see real errors, but most wiring
+  variants (shortcut placement, 1x1 branch input, P8 input order) change it by < 1 dB.
+* Activations show the open problem: the stream is ~5 std at 128², then 40 / 28 / 742 after the three up convs and 183
+  after the raw-input 3x3 (d16). The 1024² residual blocks add only ~2, so they do almost nothing. Feeding the up convs
+  a normalised stream makes the test worse. So the up-block wiring / scaling is still wrong.
+* **Status:** roughly half of the decoder is pinned down. Even a perfect VAE only gives a codec like our TAESD/ESR
+  pipelines; the zoom quality is in the UNet (938 MB int8, per-tensor scales unknown, graph not recoverable). This path
+  is parked unless there is a way to read the program section (RISC-V control code + vector ops) for the real graph.
