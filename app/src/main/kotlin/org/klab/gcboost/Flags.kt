@@ -21,7 +21,9 @@ object Flags {
 
     // Need hardware support.
     val fVideoBoost = arrayOf("camcorder_sapphire_opt", "camcorder.sapphire_opt_eligible")
-    val fHundredXZoom = arrayOf("camera.enable_centaur_setting", "camera.enable_centaur_chip", "camera.enable_centaur_chip_in_app_flow", "camera.enable_boba_jelly", "camera.boba_jelly_eligible")
+    val fHundredXZoom = arrayOf("camera.enable_centaur_setting", "camera.enable_centaur_chip", "camera.enable_centaur_chip_in_app_flow", "camera.enable_boba_jelly", "camera.boba_jelly_eligible",
+        // software viewfinder crop past the HAL max zoom (30x on husky); P10 sets it too
+        "camera.enable_boba_jelly_vfe")
     val fHighResPortrait = arrayOf("camera.crawfish_enabled", "camera.gouda.enable_unbinned_crop", "camera.gouda.support_unbinned_crop")
     val fC2PA = arrayOf("camera.blanket", "camera.blanket_eligible") 
     val fSuperResZoomVideo = arrayOf("camcorder.rose_eligible", "camcorder_rose")
