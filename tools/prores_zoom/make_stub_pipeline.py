@@ -24,6 +24,7 @@ from tensorflow.lite.python import schema_py_generated as S
 import flatbuffers
 
 LUMA = (0.299, 0.587, 0.114)
+AUX_VALUE = 0.5  # aux model (F_6762…) output; its meaning is unknown
 
 
 def luma(x):
@@ -86,7 +87,7 @@ def main():
 
     # person / skin segmentation (F_089e…, 31d53482): all-zero masks
     def seg(image):
-        z = tf.nn.avg_pool2d(image[..., 0:1], 8, 8, "VALID") * 0.0  # 80x80
+        z = tf.nn.avg_pool2d(image[..., 0:1], 8, 8, "VALID") * 1e-20  # 80x80
         # distinct scale per output so the converter does not merge identical tensors
         r = lambda n, k: tf.image.resize(z, (n, n), method="nearest") * float(k)
         return {"class_mask": r(160, 1), "mid_person_probability_mask": r(320, 2),
@@ -98,7 +99,9 @@ def main():
 
     # F_6762… (df87d79c): [1,256,384,2] -> [1,128,192,1], zeros
     def aux(source):
-        return {"output": tf.nn.avg_pool2d(source[..., 0:1], 2, 2, "VALID") * 0.0}
+        # tiny input-dependent term: a constant output gets folded into a
+        # read-only buffer, and GCam cannot bind its own buffer to it
+        return {"output": tf.nn.avg_pool2d(source[..., 0:1], 2, 2, "VALID") * 1e-20 + AUX_VALUE}
     models["aux"] = patch(convert(aux, [("source", (1, 256, 384, 2))]))
 
     # encoder: 1024^2 RGB -> latent 128^2 x 8
@@ -132,7 +135,7 @@ def main():
     unet_specs = [("encoder_hidden_states", (1, 77, 1024)), ("sample", (1, 128, 128, 16)), ("timesteps", ())]
     keep = lambda e, t: 0.0 * (tf.reduce_mean(e) + t)
     for name, f in {
-        "unet_zero": lambda s: s[..., 0:8] * 0.0,
+        "unet_zero": lambda s: s[..., 0:8] * 1e-20,
         "unet_lo": lambda s: s[..., 0:8],
         "unet_hi": lambda s: s[..., 8:16],
     }.items():
@@ -143,6 +146,10 @@ def main():
         models[name] = patch(convert(make(f), unet_specs))
 
     for n, buf in models.items():
+        m = S.Model.GetRootAsModel(buf, 0)
+        sg = m.Subgraphs(0)
+        for i in range(sg.OutputsLength()):
+            assert m.Buffers(sg.Tensors(sg.Outputs(i)).Buffer()).DataLength() == 0, f"{n}: constant output"
         p = os.path.join(a.out, n + ".tflite")
         open(p, "wb").write(buf)
         print(n, len(buf), *describe(buf))

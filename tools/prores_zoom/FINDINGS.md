@@ -321,3 +321,10 @@ a16w8_pc 48,640 · **a16w8_pt 7,680**.
 | 15 | F_38d013a9… | dee800d5 (144 B) | per-zoom table (10/15/20 … 150/190/230; 8/16/32/64) |
 
 Five TPU models (built for G5) would need G3 replacements. The CPU model, the npy and the configs can be reused.
+
+## Stub pipeline on the phone (first results)
+
+- The MDD files are `/data/data/com.google.android.GoogleCamera/files/datadownload/shared/public/datadownloadfile_<n>`. `su` from Termux must run with `-M` (global mount namespace). Otherwise app data isolation hides other apps' `/data/data`.
+- **GCam accepts plain (uncompiled) TFLite in place of the precompiled DGC custom-op models.** The EdgeTPU delegate sends them to the vendor on-device compiler (`Darwinn TFlite ODC successfully compiled`), and they run on the G3 TPU. So we do not have to wrap DGC packages ourselves.
+- Every model output must be a normal arena tensor. A constant-folded output fails with `Failed to set custom allocation`.
+- With `unet_lo`, encoder → unet → decoder all ran. The run then failed at `kepler_v2_processor.cc:1045 RET_CHECK runtime_params_->kepler_gan_runner != nullptr`. There is a "Kepler GAN" stage whose runner was not created; the suspect is the aux model, which had a constant output.
