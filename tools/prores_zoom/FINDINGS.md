@@ -278,6 +278,21 @@ a16w8_pc 48,640 · **a16w8_pt 7,680**.
   (param offsets/sizes, dims 320/640/1280/2560). Parsing those would give the layer list and shapes without
   guessing.
 
+## Centaur section 25 (program / execution plan)
+
+* 68,426,112 B, 73 % zero bytes. It opens with a header
+  (`393469, 0, 16, 0, 28, 500388, 28440, 66050128, 5, 32, 11095, …`), then a table of 6-word records
+  `{0x80000000|n (n counting down from 7462), 0, 266280+k, 0, offset (+12/+20 per record), 0}`.
+* Common u32 values look like on-chip memory addresses and tile shapes (`0, 40960, 81920, 82160`,
+  repeated `12, 12, 12`), not offsets into the weight sections. Dimension counts: 1280 ×19,565 ·
+  2560 ×5,568 · 1024 ×4,389 (cross-attention context dim) · 77 ×95 (text tokens) · 320 ×910 · 640 ×749.
+* **This is not the format our compiler emits.** Our buenos programs (section at 8192) are a flatbuffer
+  with file identifier **`DOVE`**. Every buenos_a0 build also carries the same 626,689 B blob
+  (sha1 `ee5931711edc…`, probably microcode). Centaur (buenos_b0) contains **neither**. Together with the
+  missing `gchips.*` string, this confirms centaur was built by a different (internal) toolchain.
+  We have no ground truth for its program format, so reading the layer list out of section 25 would
+  mean reverse-engineering an undocumented TPU ISA blind.
+
 ## What this means
 
 * A G5 program can't run on G3 (different chip). It has to be recompiled.
