@@ -357,3 +357,29 @@ Five TPU models (built for G5) would need G3 replacements. The CPU model, the np
 - The ODC compile cache (`Successfully read from compilation cache`) persists across GCam restarts (`unet_v_auto` was read from it), so the compile cost is paid once per model file. The inference itself (encoder + 6 UNet steps + decoder + seg) takes about 1.5 s with h2.
 - With `unet_v_auto` the "diffusion" is an identity in latent space, so the pipeline is a lossy codec around whatever the encoder/decoder do. At 30x (the current final-photo FOV) it can only lose detail compared to the plain shot; the gain belongs to >30x crops (at 100x the 48 MP 5x tele holds ~400 px of real detail across the frame).
 - `make_esr_pipeline.py`: the latent carries a plain 256² YCbCr 4:2:0 picture (luma 2x2 space-to-depth in ch 0..3, Cb/Cr in 4/5, min/max in 6/7), and the decoder runs Real-ESRGAN compact x4 (`realesr-general-x4v3`, BSD-3) to 1024². `pth_load.py` reads the .pth without torch. CPU round trip on a test image: 28.8 dB (dn 1.0), 31.6 dB (dn 0.5); a DDIM simulation with the cosine schedule leaves 0.007 RMS latent error. Package: `stubs/centaur_esr.zip` (`esr/` = dn 1.0, `esrdn/` = dn 0.5).
+
+## Original model, round 2: start with the VAE
+
+The VAE is the better first target: its weights are **bf16** (exact values, no unknown quantization scales), it is
+~50x smaller than the UNet, and a rebuild can be checked without any reference: decoder(encoder(photo)) must give
+the photo back. It is also the part that limits our own pipelines (the 128²x8 latent).
+
+* Unlike the UNet, both VAE packages use the `f7` `{offset, size}` section table (like the on-device compiler output),
+  with a small DWS0 (2.9 KB) and no `DOVE` / `gchips` string.
+
+  | model | program | bf16 params | third section |
+  |---|---|---|---|
+  | decoder `a4f62875…` | 876,545 B @ 8192 | 19,886,144 B @ 884,800 (9.94 M values) | 25,108,224 B @ 20,770,944 (83 % zero) |
+  | encoder `3721f30e…` | 425,985 B @ 8192 | 10,430,976 B @ 434,240 (5.22 M values) | 11,049,024 B @ 10,865,216 |
+
+* Nearly every 16-bit word has a bf16 high byte of 0x3b–0x3e / 0xbb–0xbe (|w| ≈ 0.008–0.5). A few non-weight words
+  are interleaved (|value| > 8 as bf16), e.g. at the very start.
+* **3x3 conv layout found**: rows of 64 values (32 output channels × 2 inputs, like the UNet's 64-byte int8 rows), and
+  the 9 taps of one chunk are **9 consecutive rows in kernel row-major order**. Neighbouring-row correlation is
+  ~0.23 inside a kernel row, ~0.15 across a kernel-row wrap (taps 2→3, 5→6) and ~0.07 into the next chunk. Signed
+  autocorrelation peaks at lags 64/128/192 values (= kx±1, kx±2, ky±1).
+* `centaur_vae_probe.py` marks 3x3 regions: the decoder starts with ~92k rows (≈6 M values) of mostly 3x3 convs,
+  then ~50k rows without tap structure (1x1 / attention / something else), then mixed.
+* Next: per-chunk channel-magnitude profiles to get each layer's Cin/Cout and boundaries, then fit an architecture
+  and check it with the encoder→decoder round trip on CPU.
+* Extracted weights stay on the phone / in scratch only, never in this (public) repo.
