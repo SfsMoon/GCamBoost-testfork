@@ -301,3 +301,23 @@ a16w8_pc 48,640 · **a16w8_pt 7,680**.
 * Source graphs aren't shipped. Possible way: rebuild the graphs (the architecture
   is SD2-like, so it's known roughly), pull the weights out of DGD0 (TPU layout +
   quantization), re-export TFLite, compile for G3.
+
+## How GCam loads Pro Res Zoom (from base.apk dex)
+
+- The MDD file group is `centaur`. It is populated from the URI in string flag `camera.centaur_manifest_config_file_name`. P10/P11 device configs set it to `asset:/centaur_p2{5,6}_manifest_config_default_variant.pb`, plus `camera.centaur_variant`. On husky the flag is empty, so the group is never registered. The log says `vwn: Nothing to download for file group: centaur`.
+- There is a second populator for embedded assets: `asset:/mdd/centaur/<variant>/manifest_config.pb`.
+- The controller is `tpy` ("ZoomPlusController"). It is gated by `tps.b()` = `enable_boba_jelly && boba_jelly_eligible`. It takes nine files by MDD file id, passes them as fds in a proto, and calls `NativeZoomPlus.nativeCreateZoomPlusPipelineResources`. The native code is in `libgcastartup.so`. If init fails, the original image is used.
+
+| tqt field | file id | p25 file | role |
+|---|---|---|---|
+| 2 | F_089e43f1… | 31d53482 (10 MB, TPU) | 640² → multi-scale masks (detail/text detector?) |
+| 3 | F_3c1154c7… | 5f923d6a (682 B) | pipeline config proto (encoder/unet/decoder) |
+| 4 | F_3ea9d928… | 2be69bf8 (315 KB) | .npy [1,77,1024] f32: precomputed text embedding |
+| 5 | F_0f1612d3… | fc68b16d (938 MB, TPU) | UNet |
+| 6 | F_933722a6… | 3721f30e (22 MB, TPU) | encoder 1024² → latent 128²×8 |
+| 12 | F_c2c6c487… | a4f62875 (46 MB, TPU) | decoder latent → 1024² |
+| 13 | F_4d904ab2… | 07847f86 (19 MB, CPU tflite) | SSD detector (3 classes) |
+| 14 | F_67621060… | df87d79c (2 MB, TPU) | [1,256,384,2] → [1,128,192,1] |
+| 15 | F_38d013a9… | dee800d5 (144 B) | per-zoom table (10/15/20 … 150/190/230; 8/16/32/64) |
+
+Five TPU models (built for G5) would need G3 replacements. The CPU model, the npy and the configs can be reused.
