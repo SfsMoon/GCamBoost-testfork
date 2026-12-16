@@ -24,10 +24,14 @@ encoder 3721f30e4f91d766ece23a4baddc4d5a2879a3cf 83fb27a3c862434f4c2d1d5a2d45028
 decoder a4f6287518d2ae8fccd0c482672c097ae18a4b96 8538fb3d1763773fca7926fa74d1333cdf0b6bf9
 unet fc68b16d5af9b02f1ac69264e69783b4bf686544 3897d53fa32be51cec0d66356605aae797c44cd5"
 
+su -M -c true 2>/dev/null || { echo "your su does not support -M (global mount namespace)"; exit 1; }
+su -M -c "ls -d /data/data/$PKG" >/dev/null || { echo "cannot see /data/data/$PKG even with su -M"; exit 1; }
+
 if [ ! -s "$LIST" ]; then
-  echo "hashing GCam files over 1 MB (takes a minute)..."
-  # GCam may use the MDD service in Play services, whose files live in GMS' data dir.
-  HASHES=$(su -c "{ find /data/data/$PKG /data/user_de/0/$PKG /data/media/0/Android/data/$PKG /data/system/blobstore -type f -size +2048 2>/dev/null; find /data/data/com.google.android.gms /data/user_de/0/com.google.android.gms -type f -size +2048 \\( -path '*datadownload*' -o -path '*mdd*' -o -path '*centaur*' \\) 2>/dev/null; } | while read -r f; do sha1sum \"\$f\"; done")
+  echo "hashing MDD files (takes a minute)..."
+  # su -M: run in the global mount namespace. Without it su inherits Termux's
+  # namespace, where Android's app data isolation hides other apps' /data/data.
+  HASHES=$(su -M -c "find /data/data/$PKG /data/user_de/0/$PKG /data/data/com.google.android.gms/files -type f -path '*datadownload*' 2>/dev/null | while read -r f; do sha1sum \"\$f\"; done")
   : > "$LIST"
   while read -r role a b; do
     p=$(echo "$HASHES" | awk -v a="$a" -v b="$b" '$1==a || $1==b {print $2; exit}')
@@ -45,9 +49,9 @@ while read -r role p; do
   src="$DIR/$role.tflite"
   [ "$role" = unet ] && src="$DIR/$UNET.tflite"
   [ -f "$src" ] || { echo "missing $src"; exit 1; }
-  su -c "cat '$src' > '$p'"
-  [ "$(su -c "sha1sum '$p'" | cut -d' ' -f1)" = "$(sha1sum "$src" | cut -d' ' -f1)" ] || { echo "WRITE FAILED: $p"; exit 1; }
+  su -M -c "cat '$src' > '$p'"
+  [ "$(su -M -c "sha1sum '$p'" | cut -d' ' -f1)" = "$(sha1sum "$src" | cut -d' ' -f1)" ] || { echo "WRITE FAILED: $p"; exit 1; }
   echo "$role <- $(basename "$src") ($(stat -c %s "$src") B)"
 done < "$LIST"
-su -c "ls -laZ $(cut -d' ' -f2 "$LIST" | tr '\n' ' ')"
+su -M -c "ls -laZ $(cut -d' ' -f2 "$LIST" | tr '\n' ' ')"
 echo "done. Open GCam, zoom past 30x, take a photo."
