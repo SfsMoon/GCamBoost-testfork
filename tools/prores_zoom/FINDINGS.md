@@ -442,3 +442,28 @@ layer that uses them. The bf16 runs between them give each layer's size directly
 * **Status:** roughly half of the decoder is pinned down. Even a perfect VAE only gives a codec like our TAESD/ESR
   pipelines; the zoom quality is in the UNet (938 MB int8, per-tensor scales unknown, graph not recoverable). This path
   is parked unless there is a way to read the program section (RISC-V control code + vector ops) for the real graph.
+
+## Final photo past 30x, and a bigger upscaler
+
+- `BobaCropHook` now narrows the crop for the final photo as well: the crop method is also called with the
+  physical (tele) camera's result, whose CONTROL_ZOOM_RATIO is not the logical 30, so the "HAL at 30x" guard now
+  uses the last CONTROL_ZOOM_RATIO GCam put in a capture request. Confirmed on husky: the saved photo follows the
+  zoom past 30x. (`nativeConvertToGcamFrameMetadata` is never called from Java; per-frame metadata reaches native
+  code through `NativeHdrPlusAndroidInterface.nativeAddPayloadFrame`.)
+- CPU comparison (1024² test card, "30x" = 700 px of real detail, 0.007 RMS latent noise):
+
+  | pipeline | PSNR vs input | look |
+  |---|---|---|
+  | 256² + compact x4 (`esr`) | 21.7 dB | watercolour, 16-22 px text garbled |
+  | 256² + RealESRGAN_x4plus | 22.6 dB | sharper, oil-paint textures |
+  | 256² + 4xNomos8kSC (RRDB, CC-BY-4.0) | 22.9 dB | most photographic, best small text |
+  | TAESD at 512² (`h2`) | 21.0 dB | small text worse than any 256² + SR |
+  | TAESD 512² + SR x4 → pool x2 | 18.5-19.5 dB | worse still |
+
+  So a plain-pixel latent beats TAESD for text, and the upscaler is the lever. Round trip of the Nomos pipeline
+  on kodim23: 32.0 dB (compact: 28.8 dB).
+- `rrdb_tf.py` (RRDBNet in TF, old- and new-style keys, optional `phase_tail` that runs conv_up2/conv_hr/conv_last
+  on the space_to_depth form so no tensor exceeds 512² spatially; exact to 1e-6). `make_esr_pipeline.py --arch rrdb
+  --fp16 [--phase-tail]`. ~2.3-2.6 T ops per decode (vs ~0.15 T for compact).
+- `build_sr_models.sh` + workflow `build-sr-models.yml` build `centaur_nomos.zip` (`nomos/`, `nomos_pt/`) as a CI
+  artifact; the weights are downloaded at build time and not stored in the repo.

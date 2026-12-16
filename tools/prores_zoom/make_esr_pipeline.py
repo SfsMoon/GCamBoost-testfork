@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""Build Pro Res Zoom (centaur) encoder/decoder models around Real-ESRGAN compact
-(realesr-general-x4v3, BSD-3-Clause, github.com/xinntao/Real-ESRGAN).
+"""Build Pro Res Zoom (centaur) encoder/decoder models around a x4 ESRGAN upscaler:
+  --arch compact  Real-ESRGAN compact (realesr-general-x4v3, BSD-3-Clause, github.com/xinntao/Real-ESRGAN)
+  --arch rrdb     ESRGAN RRDBNet x4, e.g. RealESRGAN_x4plus (BSD-3) or 4xNomos8kSC (CC-BY-4.0,
+                  github.com/Phhofm/models), see rrdb_tf.py
 
 The latent [1,128,128,8] is used as a plain 256^2 YCbCr 4:2:0 picture, so the
 encoder is almost free and all the work is the x4 upscaler in the decoder:
@@ -19,7 +21,8 @@ which makes the denoised latent equal the encoder latent.
 Why 256^2: at 100x on a 48 MP 5x tele the real detail in the frame is ~400 px
 across, and the latent cannot carry more than 128^2 x 8 values anyway.
 
-Usage: python make_esr_pipeline.py X4V3_PTH OUT_DIR [--wdn WDN_PTH --dn 0.5] [--check IMAGE]
+Usage: python make_esr_pipeline.py WEIGHTS_PTH OUT_DIR [--arch compact|rrdb] [--phase-tail] [--fp16]
+         [--wdn WDN_PTH --dn 0.5] [--check IMAGE]
 """
 import argparse
 import os
@@ -28,6 +31,7 @@ import numpy as np
 import tensorflow as tf
 
 import esrgan_tf
+import rrdb_tf
 from make_stub_pipeline import convert, patch
 
 
@@ -48,8 +52,15 @@ def main():
     ap.add_argument("--wdn", help="realesr-general-wdn-x4v3.pth for the denoise blend")
     ap.add_argument("--dn", type=float, default=1.0, help="1 = x4v3 only, lower = more denoise (needs --wdn)")
     ap.add_argument("--check", help="RGB image to test the round trip on CPU")
+    ap.add_argument("--arch", choices=("compact", "rrdb"), default="compact")
+    ap.add_argument("--phase-tail", action="store_true",
+                    help="rrdb: run the last x2 stage on the space_to_depth form (no 1024^2 x 64 tensors)")
+    ap.add_argument("--fp16", action="store_true", help="store the decoder weights as float16")
     a = ap.parse_args()
-    sr = esrgan_tf.build(a.weights, a.wdn, a.dn) if a.wdn else esrgan_tf.build(a.weights)
+    if a.arch == "rrdb":
+        sr = rrdb_tf.build(a.weights, phase_tail=a.phase_tail)
+    else:
+        sr = esrgan_tf.build(a.weights, a.wdn, a.dn) if a.wdn else esrgan_tf.build(a.weights)
     os.makedirs(a.out, exist_ok=True)
 
     def enc(image_inputs):
@@ -72,7 +83,7 @@ def main():
         return {"output_0": out * (hi - lo) + lo}
 
     models = {"encoder": patch(convert(enc, [("image_inputs", (1, 1024, 1024, 3))])),
-              "decoder": patch(convert(dec, [("latents", (1, 128, 128, 8))]))}
+              "decoder": patch(convert(dec, [("latents", (1, 128, 128, 8))], fp16=a.fp16))}
     for n, buf in models.items():
         open(os.path.join(a.out, n + ".tflite"), "wb").write(buf)
         print(n, len(buf))

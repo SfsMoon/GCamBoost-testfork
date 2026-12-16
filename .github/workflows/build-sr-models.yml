@@ -1,0 +1,32 @@
+name: Build SR models
+
+# Builds the Pro Res Zoom upscaler stub packages (tools/prores_zoom/build_sr_models.sh) when the model tools
+# change on a claude/** branch, or by hand from the Actions tab. The weights are downloaded at build time and
+# the packages are only attached to the run as an artifact, never committed.
+on:
+  push:
+    branches: ['claude/**']
+    paths: ['tools/prores_zoom/**', '.github/workflows/build-sr-models.yml']
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install TensorFlow
+        run: pip install tensorflow-cpu==2.22.0 pillow flatbuffers
+
+      - name: Build packages
+        run: bash tools/prores_zoom/build_sr_models.sh out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: centaur_nomos-${{ github.sha }}
+          path: out/centaur_nomos.zip
+          compression-level: 0

@@ -45,10 +45,11 @@ def luma(x):
     return x[..., 0:1] * LUMA[0] + x[..., 1:2] * LUMA[1] + x[..., 2:3] * LUMA[2]
 
 
-def convert(fn, specs, rep=None):
+def convert(fn, specs, rep=None, fp16=False):
     """specs: list of (arg name, shape). Returns tflite bytes.
     rep: representative-data generator; if given, the model is fully
-    integer-quantized with uint8 input and outputs (as the original seg)."""
+    integer-quantized with uint8 input and outputs (as the original seg).
+    fp16: store the weights as float16 (half the file size; the TPU computes in fp16 anyway)."""
     class M(tf.Module):
         pass
     m = M()
@@ -59,6 +60,9 @@ def convert(fn, specs, rep=None):
     c = tf.lite.TFLiteConverter.from_saved_model(d, signature_keys=["serving_default"])
     if rep is None:
         c.target_spec.supported_ops = [tf.lite.OpsSet.TFLITE_BUILTINS]
+        if fp16:
+            c.optimizations = [tf.lite.Optimize.DEFAULT]
+            c.target_spec.supported_types = [tf.float16]
     else:
         c.optimizations = [tf.lite.Optimize.DEFAULT]
         c.representative_dataset = rep
