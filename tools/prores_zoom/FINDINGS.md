@@ -260,6 +260,24 @@ a16w8_pc 48,640 · **a16w8_pt 7,680**.
 * Small sections: O×I weights (2560×1280, 1280×640, 640×320) score best with the extra 4 B/channel
   at the **end** of the section. What those 4 bytes hold is unknown: they are not float32 or int32 bias.
 
+## Centaur: tiling confirmed, 3x3 convs not found yet
+
+* **B2 tiling confirmed** (32 output channels × 2-byte chunks = 64-byte rows). In section 6, the signed
+  correlation is +0.02 at even byte lags (2, 4, 8, 16, 32) and ~0 at odd lags and at 64, while the magnitude
+  correlation is largest at lag 64. So even bytes = input i, odd bytes = input i+1 for the same 32 channels,
+  and the next row = the same 32 channels with the next 2 inputs. No other tiling produces this pattern.
+* Sections 4/6/8/10/12 have a flat signed correlation at every multiple of 40,960 = 32 × 1280. That is the
+  group stride of Linear layers with **I = 1280** (the same input across channel groups), not conv taps.
+* The ODC compiler lays out a 3x3 conv differently from Linear: the 9 taps of one Cin chunk go in
+  consecutive chunk rows (rio: input stride 1152 = 9 × 128; buenos is a different pattern again).
+* No 3x3 tap profile was found in centaur under any of these input orders: ky,kx,cin (lag 32·Cin);
+  cin,ky,kx (lag 1/63); tap-row-major (period-9 row profile); tap-split matrices (lag O·Cin).
+  Signed correlations only decay smoothly with distance. Either the model has few 3x3 convs compared
+  with its Linear / 1x1 layers, or they are stored in yet another transformed form.
+* Next idea: section 25 (68 MB, 73 % zeros) and the DWS0 program probably carry per-layer descriptors
+  (param offsets/sizes, dims 320/640/1280/2560). Parsing those would give the layer list and shapes without
+  guessing.
+
 ## What this means
 
 * A G5 program can't run on G3 (different chip). It has to be recompiled.
