@@ -13,7 +13,7 @@ shift || true
 VARIANTS=${*:-unet_zero unet_lo unet_hi}
 OUT=$HOME/centaur_run
 CAM=/sdcard/DCIM/Camera
-PAT='GCamBoost|ZoomPlus|CAM_tp|tflite|Darwinn|native  :|FATAL|DEBUG  |AndroidRuntime'
+PAT='GCamBoost|ZoomPlus|CAM_tp|kepler|CAM_mxw|tflite|Darwinn|native  :|FATAL|DEBUG  |AndroidRuntime'
 
 rm -rf "$OUT" && mkdir -p "$OUT"
 for v in $VARIANTS; do
