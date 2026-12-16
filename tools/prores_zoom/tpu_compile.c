@@ -29,6 +29,7 @@
 // exit()/_exit() override libc's for the dlopen'ed library, so we can print
 // where the call came from (offsets are relative to the library base, ready
 // to look up in a disassembler).
+#include <pthread.h>
 #include <stdint.h>
 #include <sys/syscall.h>
 
@@ -57,6 +58,33 @@ static void trap_report(const char* what, int code, void* ra) {
     print_frame(i, (void*)(lr - 4));
     if (next <= fp || (uintptr_t)next - (uintptr_t)fp > (1 << 24)) break;
     fp = next;
+  }
+
+  // Raw stack scan: the library's fatal stubs don't set up a frame pointer,
+  // so also list every stack word that looks like a return address into a
+  // library (the instruction before it is a BL/BLR).
+  pthread_attr_t attr;
+  void* stack_lo = NULL;
+  size_t stack_sz = 0;
+  if (pthread_getattr_np(pthread_self(), &attr) == 0) {
+    pthread_attr_getstack(&attr, &stack_lo, &stack_sz);
+    pthread_attr_destroy(&attr);
+  }
+  uintptr_t sp = (uintptr_t)__builtin_frame_address(0);
+  uintptr_t hi = stack_lo ? (uintptr_t)stack_lo + stack_sz : sp + 65536;
+  if (hi > sp + (1 << 20)) hi = sp + (1 << 20);
+  fprintf(stderr, "[trap] stack scan (return addresses into libraries):\n");
+  int shown = 0;
+  for (uintptr_t a = sp; a + 8 <= hi && shown < 40; a += 8) {
+    uintptr_t v = *(uintptr_t*)a & 0x0000ffffffffffffULL;
+    if (v < 0x10000 || (v & 3)) continue;
+    Dl_info info;
+    if (!dladdr((void*)v, &info) || !info.dli_fname || !strstr(info.dli_fname, "edgetpu")) continue;
+    uint32_t prev = *(uint32_t*)(v - 4);
+    int is_call = (prev & 0xfc000000) == 0x94000000 || (prev & 0xfffffc1f) == 0xd63f0000;
+    if (!is_call) continue;
+    fprintf(stderr, "  sp+0x%04lx: ", (unsigned long)(a - sp));
+    print_frame(shown++, (void*)(v - 4));
   }
   fflush(stderr);
   fflush(stdout);
