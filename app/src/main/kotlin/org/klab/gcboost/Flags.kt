@@ -37,6 +37,13 @@ object Flags {
         "camera.centaur_manifest_config_file_name" to "asset:/centaur_p25_manifest_config_default_variant.pb",
         "camera.centaur_variant" to "centaur_p25"
     )
+    // Kepler GAN (Super Res Zoom ML finishing, also required by Pro Res Zoom's kepler_v2_processor).
+    // p24 = Pixel 9 / Tensor G4, same TPU generation as G3. Model: split_hdrplus_asset_module_p24.
+    val fKeplerGan = arrayOf("camera.kepler_v1_enabled")
+    val fKeplerGanCfg = mapOf<String, Any>(
+        "camera.kepler_version" to 2,
+        "camera.kepler_v2_model_asset_name" to "kepler_v2/p24"
+    )
     val fZoomInt = mapOf(
         "camera.centaur_focus_detection_override" to 4
     )

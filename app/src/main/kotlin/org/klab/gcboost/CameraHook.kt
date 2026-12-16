@@ -139,6 +139,22 @@ class CameraHook(private val module: MainHook) {
                             chain.proceed()
                         }
                     }
+                } else if (returnType.name == "j$.util.Optional" || returnType == java.util.Optional::class.java) {
+                    // Newer GCam returns int / float flags wrapped in a (desugared) Optional.
+                    val of = try { returnType.getMethod("of", Any::class.java) } catch (e: Throwable) { null }
+                    if (of != null) {
+                        module.hookMethod(method).intercept { chain ->
+                            val flagName = getNameFromFlagObject(chain.args[0])
+                            if (flagName != null) {
+                                val target: Any? = DeviceHelper.getTargetIntFlag(flagName) ?: DeviceHelper.getTargetFloatFlag(flagName)
+                                val result = if (target != null) of.invoke(null, target) else chain.proceed()
+                                traceFlag(flagName, result)
+                                result
+                            } else {
+                                chain.proceed()
+                            }
+                        }
+                    }
                 } else if (returnType == String::class.java) {
                     module.hookMethod(method).intercept { chain ->
                         val flagName = getNameFromFlagObject(chain.args[0])
@@ -158,7 +174,7 @@ class CameraHook(private val module: MainHook) {
 
     // Logs each centaur / 100x related flag once, with the value GCam ends up seeing.
     private val tracedFlags = HashSet<String>()
-    private val traceRegex = Regex("centaur|boba|jelly|zoomplus|gldm|pixelsynth", RegexOption.IGNORE_CASE)
+    private val traceRegex = Regex("centaur|boba|jelly|zoomplus|gldm|pixelsynth|kepler", RegexOption.IGNORE_CASE)
 
     private fun traceFlag(name: String, value: Any?) {
         if (traceRegex.containsMatchIn(name) && synchronized(tracedFlags) { tracedFlags.add(name) }) {
