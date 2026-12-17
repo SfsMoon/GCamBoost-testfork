@@ -467,3 +467,9 @@ layer that uses them. The bf16 runs between them give each layer's size directly
   --fp16 [--phase-tail]`. ~2.3-2.6 T ops per decode (vs ~0.15 T for compact).
 - `build_sr_models.sh` + workflow `build-sr-models.yml` build `centaur_nomos.zip` (`nomos/`, `nomos_pt/`) as a CI
   artifact; the weights are downloaded at build time and not stored in the repo.
+- Phone test of the fp16 Nomos decoder (2,037 ops, 708 of them DEQUANTIZE): the GCam process logs
+  `libedgetpu_client: getConverterOpFilterVersion failed. Error code: -129` and
+  `diffusion/inference/tflite_inference_runner.cc:332`, ZoomPlus returns after 2 s and the photo looks like the
+  compact one. None of these errors appear in the working compact/TAESD runs, so the TPU service refused the model.
+  Next package (`centaur_sr.zip`): float32 RRDB (`nomos`, `webphoto` = 4xNomosWebPhoto_esrgan) and the compact
+  4xLSDIRCompactC (`lsdirc`, 0.6M params, CPU test 22.8 dB vs 21.7 dB for x4v3 and 22.9 dB for Nomos8kSC).

@@ -6,9 +6,11 @@
 #
 # Downloads the upscaler weights (not stored in this repo), builds encoder/decoder with make_esr_pipeline.py
 # and packs each variant with the seg/aux/unet_v_auto stubs of stubs/centaur_esr.zip, ready for
-# install_stub.sh DIR unet_v_auto.
-#   nomos     4xNomos8kSC (CC-BY-4.0, Phhofm, github.com/Phhofm/models)
-#   nomos_pt  the same with --phase-tail (no 1024^2 x 64 tensors, in case the TPU compiler chokes on them)
+# install_stub.sh DIR unet_v_auto. All models by Phhofm (github.com/Phhofm/models, CC-BY-4.0):
+#   lsdirc    4xLSDIRCompactC, compact (SRVGGNet) like the working esr decoder, 0.6M params
+#   nomos     4xNomos8kSC, ESRGAN RRDB, 16.7M params, float32 weights
+#   webphoto  4xNomosWebPhoto_esrgan, ESRGAN RRDB, float32 weights
+# (float16 weights add a DEQUANTIZE op per weight; the on-device TPU service refused such an RRDB decoder.)
 set -euo pipefail
 OUT=$(realpath -m "${1:?usage: build_sr_models.sh OUT_DIR}")
 HERE=$(dirname "$(realpath "$0")")
@@ -19,22 +21,31 @@ fetch() {  # url file sha256
   [ -f "$OUT/weights/$2" ] || curl -sSfL --retry 4 -o "$OUT/weights/$2" "$1"
   echo "$3  $OUT/weights/$2" | sha256sum -c -
 }
-fetch https://github.com/Phhofm/models/releases/download/4xNomos8kSC/4xNomos8kSC.pth Nomos8kSC.pth \
-  d73b89267320411c7eb0ec7ab56ab17f1044f2408fed211588cee845bee48407
+R=https://github.com/Phhofm/models/releases/download
+fetch $R/4xNomos8kSC/4xNomos8kSC.pth Nomos8kSC.pth d73b89267320411c7eb0ec7ab56ab17f1044f2408fed211588cee845bee48407
+fetch $R/4xLSDIRCompactC/4xLSDIRCompactC.pth LSDIRCompactC.pth 4e31d4b0fbc7cf19a91bdf8af25f129a1ce26726e69e2f1df732060e064b9adc
+fetch $R/4xNomosWebPhoto_esrgan/4xNomosWebPhoto_esrgan.pth NomosWebPhoto.pth 131bb044af9fff0c748e460df1dce5aff018e2cd44340bbc6d97e683cdc0d491
 
 build() {  # name weights extra-args...
   local name=$1 w=$2; shift 2
-  "$PY" "$HERE/make_esr_pipeline.py" "$OUT/weights/$w" "$OUT/pkg/$name" --arch rrdb --fp16 "$@"
+  "$PY" "$HERE/make_esr_pipeline.py" "$OUT/weights/$w" "$OUT/pkg/$name" "$@"
   for f in seg aux unet_v_auto; do unzip -p "$HERE/stubs/centaur_esr.zip" "esr/$f.tflite" > "$OUT/pkg/$name/$f.tflite"; done
 }
-build nomos Nomos8kSC.pth
-build nomos_pt Nomos8kSC.pth --phase-tail
+build lsdirc LSDIRCompactC.pth --arch compact
+build nomos Nomos8kSC.pth --arch rrdb
+build webphoto NomosWebPhoto.pth --arch rrdb
+# the current compact decoder for an A/B, and the installer
+(cd "$OUT/pkg" && unzip -oq "$HERE/stubs/centaur_esr.zip" 'esr/*')
+cp "$HERE/install_stub.sh" "$OUT/pkg/"
 
 cat > "$OUT/pkg/LICENSES.txt" <<'TXT'
-decoder.tflite in nomos/ and nomos_pt/ contains the weights of 4xNomos8kSC by Philip Hofmann (Phhofm),
-https://github.com/Phhofm/models, licensed CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/).
-Converted to TensorFlow Lite (float16) without other changes.
-The network architecture is ESRGAN / Real-ESRGAN RRDBNet (BSD-3-Clause, https://github.com/xinntao/Real-ESRGAN).
+decoder.tflite contains the weights of models by Philip Hofmann (Phhofm), https://github.com/Phhofm/models,
+licensed CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/):
+  lsdirc/    4xLSDIRCompactC
+  nomos/     4xNomos8kSC
+  webphoto/  4xNomosWebPhoto_esrgan
+Converted to TensorFlow Lite without other changes. Architectures: Real-ESRGAN SRVGGNetCompact and
+ESRGAN RRDBNet (BSD-3-Clause, https://github.com/xinntao/Real-ESRGAN).
 TXT
-(cd "$OUT/pkg" && rm -f */check_roundtrip.png && zip -qr ../centaur_nomos.zip .)
-ls -la "$OUT/centaur_nomos.zip"
+(cd "$OUT/pkg" && rm -f */check_roundtrip.png && zip -qr ../centaur_sr.zip .)
+ls -la "$OUT/centaur_sr.zip"
