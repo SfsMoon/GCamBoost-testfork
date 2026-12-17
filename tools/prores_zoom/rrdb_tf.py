@@ -93,7 +93,9 @@ def build(weights, blocks=None, dtype=tf.float32, phase_tail=False, cut_every=0)
     RRDB is a residual refinement).
     phase_tail: run the last x2 stage (conv_up2, conv_hr, conv_last) on the space_to_depth form of the
     output instead, so no tensor is larger than 2H x 2W spatially (same result, ~4x the MACs there).
-    cut_every: force a delegate partition boundary after every N RRDBs and before the upsampler (see _cut)."""
+    cut_every: force a delegate partition boundary after every N RRDBs and before the upsampler (see _cut).
+    The returned f also has f.head(x) -> fea, f.block(t, i) -> t, f.end(fea, t) -> out and f.n (number of
+    RRDBs), to build the net in separately compiled pieces (make_precompiled.py)."""
     sd = _rename(load(weights))
     n_all = 1 + max(int(k.split(".")[1]) for k in sd if k.startswith("body."))
     n = n_all if blocks is None else min(blocks, n_all)
@@ -128,18 +130,20 @@ def build(weights, blocks=None, dtype=tf.float32, phase_tail=False, cut_every=0)
                 feats.append(_lrelu(h))
         return x + 0.2 * h
 
-    def f(x):
+    def head(x):
+        """x [N,H,W,3] -> fea (conv_first output)"""
         x = tf.cast(x, dtype)
-        h = tf.nn.space_to_depth(x, 2) if unshuffle else x
-        fea = conv(h, first)
-        t = fea
-        for i, convs in enumerate(body):
-            y = t
-            for c in convs:
-                y = rdb(y, c)
-            t = t + 0.2 * y
-            if cut_every and ((i + 1) % cut_every == 0 or i + 1 == len(body)):
-                t = _cut(t)
+        return conv(tf.nn.space_to_depth(x, 2) if unshuffle else x, first)
+
+    def block(t, i):
+        """RRDB number i"""
+        y = t
+        for c in body[i]:
+            y = rdb(y, c)
+        return t + 0.2 * y
+
+    def end(fea, t):
+        """conv_body + residual + the x4 upsampler"""
         fea = fea + conv(t, conv_body)
         s = tf.shape(fea)
         fea = _lrelu(conv(tf.image.resize(fea, (s[1] * 2, s[2] * 2), method="nearest"), up1))
@@ -151,6 +155,16 @@ def build(weights, blocks=None, dtype=tf.float32, phase_tail=False, cut_every=0)
             out = conv(_lrelu(conv(fea, hr)), last)
         return tf.cast(out, tf.float32)
 
+    def f(x):
+        fea = head(x)
+        t = fea
+        for i in range(n):
+            t = block(t, i)
+            if cut_every and ((i + 1) % cut_every == 0 or i + 1 == n):
+                t = _cut(t)
+        return end(fea, t)
+
+    f.head, f.block, f.end, f.n = head, block, end, n
     return f
 
 

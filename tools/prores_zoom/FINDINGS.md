@@ -548,3 +548,16 @@ CUMSUM and SIN (not taken by the Edge TPU delegate) after every N RRDBs, `t + 1e
 folds the branch away), so the delegate has to split the graph there and compile each partition on its own.
 CPU check on the wide latent: 4xNomos8kSC with unsharp 1 beats LSDIRCompactC/us1.5 by ~1.1 dB on text
 (25.9 vs 24.8 dB at 420 px of real detail) with no dark halos.
+
+### Precompiled decoders (no on-device compile)
+
+GCam's own G3 TPU models (e.g. `lancet_alpha_v2-p23.tflite`) are a TFLite graph of one `edgetpu-custom-op-2`
+(CUSTOM, version 1) whose custom_options are root { 0: [ { 0: int 16, 1: [ubyte] DGC0 } ] } with the DGC0
+16-byte aligned. `dgc_pack.wrap` rebuilds lancet's custom_options byte for byte. A compiled DGC0 names its I/O
+after the TFLite tensors it was compiled from (`serving_default_x:0`, `PartitionedCall:0`), so
+`make_precompiled.py` renames every piece's I/O before compiling (`dgc_pack.rename_io`), compiles the pieces
+under qemu (`odc_emu.sh`), cuts the package out of each cache file (`dgc_pack.cache_body`) and chains the pieces
+as custom-op nodes by tensor name (`dgc_pack.assemble`, keeping the plain decoder's I/O names and signature).
+The plain pieces run on CPU give exactly the whole net's output (max diff 0). 4xNomos8kSC at 256^2, 2 RRDBs per
+piece: 13 pieces, ~2.5 min each under qemu, decoder 194 MB. The compact `lsus2` decoder compiled here is
+5,319,856 B, the same as its entry in the phone's service cache.

@@ -45,6 +45,70 @@ def ycc2rgb(y, cb, cr):
     return tf.concat([y + 1.403 * cr, y - 0.344 * cb - 0.714 * cr, y + 1.773 * cb], -1)
 
 
+
+L, C = 341, 85                      # wide layout: 341^2 + 2 * 85^2 + 341 = 128 * 128 * 8
+NL, NC = L * L, 2 * C * C
+NF = 128 * 128 * 8 - NL - NC
+
+
+def layout(wide, presharpen=0.0):
+    """The latent layout. Returns enc(image_inputs) -> {"output_0": latent},
+    unpack(latents) -> (x [1,S,S,3] in [0,1], lo, hi) with S = 341 (wide) or 256, and
+    finish(sr_out [1,4S,4S,3], lo, hi) -> {"output_0": [1,1024,1024,3]}."""
+
+    def enc_wide(image_inputs):
+        lo = tf.reduce_min(image_inputs)
+        hi = tf.reduce_max(image_inputs)
+        x = (image_inputs - lo) / tf.maximum(hi - lo, 1e-6)
+        y, cb, cr = rgb2ycc(x)
+        y = tf.nn.avg_pool2d(y, 3, 3, "VALID")                        # 341^2
+        c = tf.nn.avg_pool2d(tf.concat([cb, cr], -1), 12, 12, "VALID")  # 85^2
+        f = tf.concat([tf.ones((1, NF // 2)) * lo, tf.ones((1, NF - NF // 2)) * hi], -1)
+        flat = tf.concat([tf.reshape(y, (1, NL)), tf.reshape(c, (1, NC)), f], -1)
+        return {"output_0": tf.reshape(flat, (1, 128, 128, 8))}
+
+    def unpack_wide(latents):
+        flat = tf.reshape(latents, (1, 128 * 128 * 8))
+        lo = tf.reduce_mean(flat[:, NL + NC:NL + NC + NF // 2])
+        hi = tf.reduce_mean(flat[:, NL + NC + NF // 2:])
+        y = tf.reshape(flat[:, :NL], (1, L, L, 1))
+        c = tf.reshape(flat[:, NL:NL + NC], (1, C, C, 2))
+        c = tf.image.resize(c, (L, L), method="bilinear")
+        return ycc2rgb(y, c[..., 0:1], c[..., 1:2]), lo, hi
+
+    def enc_base(image_inputs):
+        lo = tf.reduce_min(image_inputs)
+        hi = tf.reduce_max(image_inputs)
+        x = (image_inputs - lo) / tf.maximum(hi - lo, 1e-6)
+        x = tf.nn.avg_pool2d(x, 4, 4, "VALID")                       # 256^2
+        y, cb, cr = rgb2ycc(x)
+        c = tf.nn.avg_pool2d(tf.concat([cb, cr], -1), 2, 2, "VALID")  # 128^2
+        one = tf.ones_like(c[..., 0:1])
+        return {"output_0": tf.concat([tf.nn.space_to_depth(y, 2), c, one * lo, one * hi], -1)}
+
+    def unpack_base(latents):
+        lo = tf.reduce_mean(latents[..., 6:7])
+        hi = tf.reduce_mean(latents[..., 7:8])
+        y = tf.nn.depth_to_space(latents[..., 0:4], 2)
+        c = tf.image.resize(latents[..., 4:6], (256, 256), method="bilinear")
+        return ycc2rgb(y, c[..., 0:1], c[..., 1:2]), lo, hi
+
+    def unpack(latents):
+        x, lo, hi = (unpack_wide if wide else unpack_base)(latents)
+        x = tf.clip_by_value(x, 0.0, 1.0)
+        if presharpen:
+            blur = tf.nn.avg_pool2d(x, 3, 1, "SAME")
+            x = tf.clip_by_value(x + presharpen * (x - blur), 0.0, 1.0)
+        return x, lo, hi
+
+    def finish(out, lo, hi):
+        out = tf.clip_by_value(out, 0.0, 1.0)
+        if wide:                                                      # 1364^2 -> 1024^2
+            out = tf.nn.avg_pool2d(tf.image.resize(out, (2048, 2048), method="bilinear"), 2, 2, "VALID")
+        return {"output_0": out * (hi - lo) + lo}
+
+    return (enc_wide if wide else enc_base), unpack, finish
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("weights")
@@ -73,60 +137,11 @@ def main():
         sr = esrgan_tf.build(a.weights, a.wdn, a.dn) if a.wdn else esrgan_tf.build(a.weights)
     os.makedirs(a.out, exist_ok=True)
 
-    L, C = 341, 85                      # 341^2 + 2 * 85^2 + 341 = 128 * 128 * 8
-    NL, NC = L * L, 2 * C * C
-    NF = 128 * 128 * 8 - NL - NC
-
-    def enc_wide(image_inputs):
-        lo = tf.reduce_min(image_inputs)
-        hi = tf.reduce_max(image_inputs)
-        x = (image_inputs - lo) / tf.maximum(hi - lo, 1e-6)
-        y, cb, cr = rgb2ycc(x)
-        y = tf.nn.avg_pool2d(y, 3, 3, "VALID")                        # 341^2
-        c = tf.nn.avg_pool2d(tf.concat([cb, cr], -1), 12, 12, "VALID")  # 85^2
-        f = tf.concat([tf.ones((1, NF // 2)) * lo, tf.ones((1, NF - NF // 2)) * hi], -1)
-        flat = tf.concat([tf.reshape(y, (1, NL)), tf.reshape(c, (1, NC)), f], -1)
-        return {"output_0": tf.reshape(flat, (1, 128, 128, 8))}
-
-    def dec_wide(latents):
-        flat = tf.reshape(latents, (1, 128 * 128 * 8))
-        lo = tf.reduce_mean(flat[:, NL + NC:NL + NC + NF // 2])
-        hi = tf.reduce_mean(flat[:, NL + NC + NF // 2:])
-        y = tf.reshape(flat[:, :NL], (1, L, L, 1))
-        c = tf.reshape(flat[:, NL:NL + NC], (1, C, C, 2))
-        c = tf.image.resize(c, (L, L), method="bilinear")
-        x = tf.clip_by_value(ycc2rgb(y, c[..., 0:1], c[..., 1:2]), 0.0, 1.0)
-        if a.presharpen:
-            blur = tf.nn.avg_pool2d(x, 3, 1, "SAME")
-            x = tf.clip_by_value(x + a.presharpen * (x - blur), 0.0, 1.0)
-        out = tf.clip_by_value(sr(x), 0.0, 1.0)                       # 1364^2
-        out = tf.nn.avg_pool2d(tf.image.resize(out, (2048, 2048), method="bilinear"), 2, 2, "VALID")
-        return {"output_0": out * (hi - lo) + lo}
-
-    def enc(image_inputs):
-        lo = tf.reduce_min(image_inputs)
-        hi = tf.reduce_max(image_inputs)
-        x = (image_inputs - lo) / tf.maximum(hi - lo, 1e-6)
-        x = tf.nn.avg_pool2d(x, 4, 4, "VALID")                       # 256^2
-        y, cb, cr = rgb2ycc(x)
-        c = tf.nn.avg_pool2d(tf.concat([cb, cr], -1), 2, 2, "VALID")  # 128^2
-        one = tf.ones_like(c[..., 0:1])
-        return {"output_0": tf.concat([tf.nn.space_to_depth(y, 2), c, one * lo, one * hi], -1)}
+    enc, unpack, finish = layout(a.wide, a.presharpen)
 
     def dec(latents):
-        lo = tf.reduce_mean(latents[..., 6:7])
-        hi = tf.reduce_mean(latents[..., 7:8])
-        y = tf.nn.depth_to_space(latents[..., 0:4], 2)
-        c = tf.image.resize(latents[..., 4:6], (256, 256), method="bilinear")
-        x = tf.clip_by_value(ycc2rgb(y, c[..., 0:1], c[..., 1:2]), 0.0, 1.0)
-        if a.presharpen:
-            blur = tf.nn.avg_pool2d(x, 3, 1, "SAME")
-            x = tf.clip_by_value(x + a.presharpen * (x - blur), 0.0, 1.0)
-        out = tf.clip_by_value(sr(x), 0.0, 1.0)
-        return {"output_0": out * (hi - lo) + lo}
-
-    if a.wide:
-        enc, dec = enc_wide, dec_wide
+        x, lo, hi = unpack(latents)
+        return finish(sr(x), lo, hi)
     models = {"encoder": patch(convert(enc, [("image_inputs", (1, 1024, 1024, 3))])),
               "decoder": patch(convert(dec, [("latents", (1, 128, 128, 8))], fp16=a.fp16))}
     for n, buf in models.items():
