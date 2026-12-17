@@ -527,3 +527,24 @@ is the pick; unsharp 2 is not needed.
   `_exit(1)` from CHECK(`first_cut_size <= Size()`) (0x345eb84 in the P8P lib, an interval split called
   from the tensor sharding pass at 0xba2134, near "shard.tensor.Size() % z_dim == 0").
   `make_rrdb_probes.py` builds RRDB pieces with random weights to find the layer.
+
+### The compiler under qemu, and RRDB in pieces
+
+The P8P compiler library runs on x86 under `qemu-aarch64-static -L <root>` with linker64, libc, libm, libdl,
+liblog and libc++ from the phone and `tpu_compile` built in Termux. It compiles, writes its cache file, and only
+fails at the very end with "Could not dlopen ashmem related libraries" (the output fd); the cache file holds
+the result. ~5-10x slower than on the phone. Probe results (random weights):
+
+| piece | result | peak RSS |
+|---|---|---|
+| 1 dense block / 1 RRDB / 2 RRDB at 256^2 | ok (7.8 / 16 MB compiled) | 0.4-1.2 GB |
+| 3 RRDB at 256^2, 4 RRDB at 256^2 | "unrecoverable compilation errors" | |
+| 23 RRDB at 256^2 | CHECK(first_cut_size <= Size()) | |
+| 1 RRDB at 341^2 / 2 RRDB at 341^2 | ok (17.5 / 42 MB) | 1.4 / 3.3 GB |
+| x4 tail 256^2 -> 1024^2, 341^2 -> 1364^2 | ok | 0.6 / 1.2 GB |
+
+So the limit is the size of one compiled piece. `rrdb_tf.build(cut_every=N)` puts a 1-pixel side branch through
+CUMSUM and SIN (not taken by the Edge TPU delegate) after every N RRDBs, `t + 1e-12 * z` (with 0 the converter
+folds the branch away), so the delegate has to split the graph there and compile each partition on its own.
+CPU check on the wide latent: 4xNomos8kSC with unsharp 1 beats LSDIRCompactC/us1.5 by ~1.1 dB on text
+(25.9 vs 24.8 dB at 420 px of real detail) with no dark halos.

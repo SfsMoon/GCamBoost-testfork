@@ -78,13 +78,22 @@ def _phase_conv(w, b):
     return k, np.tile(b, 4)
 
 
-def build(weights, blocks=None, dtype=tf.float32, phase_tail=False):
+def _cut(t):
+    """Identity on t, plus a 1-pixel side branch through ops the Edge TPU delegate does not take (SIN, CUMSUM).
+    The delegate then has to end its partition here: every partition is compiled on its own, and the
+    on-device compiler fails on more than ~2 RRDBs in one piece (CHECK in its sharding pass)."""
+    z = tf.math.sin(tf.math.cumsum(t[:, :1, :1, :2], axis=3))[..., 1:2]
+    return t + 1e-12 * z  # not 0: the converter would fold the branch away
+
+
+def build(weights, blocks=None, dtype=tf.float32, phase_tail=False, cut_every=0):
     """Returns f(x[N,H,W,3] in [0,1]) -> [N,4H,4W,3] (x4plus) or [N,2H,2W,3] (x2plus).
 
     blocks: use only the first N RRDBs (a quality/speed knob; the net is still sensible because every
     RRDB is a residual refinement).
     phase_tail: run the last x2 stage (conv_up2, conv_hr, conv_last) on the space_to_depth form of the
-    output instead, so no tensor is larger than 2H x 2W spatially (same result, ~4x the MACs there)."""
+    output instead, so no tensor is larger than 2H x 2W spatially (same result, ~4x the MACs there).
+    cut_every: force a delegate partition boundary after every N RRDBs and before the upsampler (see _cut)."""
     sd = _rename(load(weights))
     n_all = 1 + max(int(k.split(".")[1]) for k in sd if k.startswith("body."))
     n = n_all if blocks is None else min(blocks, n_all)
@@ -124,11 +133,13 @@ def build(weights, blocks=None, dtype=tf.float32, phase_tail=False):
         h = tf.nn.space_to_depth(x, 2) if unshuffle else x
         fea = conv(h, first)
         t = fea
-        for convs in body:
+        for i, convs in enumerate(body):
             y = t
             for c in convs:
                 y = rdb(y, c)
             t = t + 0.2 * y
+            if cut_every and ((i + 1) % cut_every == 0 or i + 1 == len(body)):
+                t = _cut(t)
         fea = fea + conv(t, conv_body)
         s = tf.shape(fea)
         fea = _lrelu(conv(tf.image.resize(fea, (s[1] * 2, s[2] * 2), method="nearest"), up1))

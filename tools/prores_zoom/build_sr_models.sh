@@ -60,8 +60,8 @@ if [ "${2:-}" = --rrdb ]; then
     for f in seg aux unet_v_auto; do unzip -p "$HERE/stubs/centaur_esr.zip" "esr/$f.tflite" > "$OUT/rrdb/$name/$f.tflite"; done
   }
   mkdir -p "$OUT/rrdb"
-  build nomos Nomos8kSC.pth --arch rrdb
-  build nomos_wide Nomos8kSC.pth --arch rrdb --wide
+  build nomos Nomos8kSC.pth --arch rrdb --cut-every 2 --presharpen 1
+  build nomos_wide Nomos8kSC.pth --arch rrdb --wide --cut-every 1 --presharpen 1
   cp "$OUT/pkg/LICENSES.txt" "$HERE/install_stub.sh" "$HERE/run_stub_tests.sh" "$HERE/tpu_offline_probe.sh" "$OUT/rrdb/"
   rm -f "$OUT/centaur_rrdb.zip"
   (cd "$OUT/rrdb" && rm -f */check_roundtrip.png && zip -qr ../centaur_rrdb.zip .)

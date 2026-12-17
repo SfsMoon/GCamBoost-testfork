@@ -55,6 +55,9 @@ def main():
     ap.add_argument("--arch", choices=("compact", "rrdb"), default="compact")
     ap.add_argument("--phase-tail", action="store_true",
                     help="rrdb: run the last x2 stage on the space_to_depth form (no 1024^2 x 64 tensors)")
+    ap.add_argument("--cut-every", type=int, default=0,
+                    help="rrdb: split the decoder into Edge TPU partitions of N RRDBs (the on-device compiler "
+                         "fails on bigger pieces: 2 at 256^2, 1 at 341^2)")
     ap.add_argument("--fp16", action="store_true", help="store the decoder weights as float16")
     ap.add_argument("--presharpen", type=float, default=0.0,
                     help="unsharp mask (3x3 box) of this amount on the 256^2 picture before the upscaler; "
@@ -65,7 +68,7 @@ def main():
                          "of the 256^2 4:2:0 layout); the upscaler output 1364^2 is resized to 1024^2")
     a = ap.parse_args()
     if a.arch == "rrdb":
-        sr = rrdb_tf.build(a.weights, phase_tail=a.phase_tail)
+        sr = rrdb_tf.build(a.weights, phase_tail=a.phase_tail, cut_every=a.cut_every)
     else:
         sr = esrgan_tf.build(a.weights, a.wdn, a.dn) if a.wdn else esrgan_tf.build(a.weights)
     os.makedirs(a.out, exist_ok=True)
