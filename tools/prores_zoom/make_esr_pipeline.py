@@ -56,6 +56,10 @@ def main():
     ap.add_argument("--phase-tail", action="store_true",
                     help="rrdb: run the last x2 stage on the space_to_depth form (no 1024^2 x 64 tensors)")
     ap.add_argument("--fp16", action="store_true", help="store the decoder weights as float16")
+    ap.add_argument("--presharpen", type=float, default=0.0,
+                    help="unsharp mask (3x3 box) of this amount on the 256^2 picture before the upscaler; "
+                         "for models trained on mild degradations (e.g. 4xLSDIRCompactC), which keep the "
+                         "optical blur of a 100x crop")
     a = ap.parse_args()
     if a.arch == "rrdb":
         sr = rrdb_tf.build(a.weights, phase_tail=a.phase_tail)
@@ -79,6 +83,9 @@ def main():
         y = tf.nn.depth_to_space(latents[..., 0:4], 2)
         c = tf.image.resize(latents[..., 4:6], (256, 256), method="bilinear")
         x = tf.clip_by_value(ycc2rgb(y, c[..., 0:1], c[..., 1:2]), 0.0, 1.0)
+        if a.presharpen:
+            blur = tf.nn.avg_pool2d(x, 3, 1, "SAME")
+            x = tf.clip_by_value(x + a.presharpen * (x - blur), 0.0, 1.0)
         out = tf.clip_by_value(sr(x), 0.0, 1.0)
         return {"output_0": out * (hi - lo) + lo}
 

@@ -473,3 +473,14 @@ layer that uses them. The bf16 runs between them give each layer's size directly
   compact one. None of these errors appear in the working compact/TAESD runs, so the TPU service refused the model.
   Next package (`centaur_sr.zip`): float32 RRDB (`nomos`, `webphoto` = 4xNomosWebPhoto_esrgan) and the compact
   4xLSDIRCompactC (`lsdirc`, 0.6M params, CPU test 22.8 dB vs 21.7 dB for x4v3 and 22.9 dB for Nomos8kSC).
+- Phone A/B (`run_stub_tests.sh`, same 100x scene): `esr` and `lsdirc` run (BURST cover saved). Both RRDB
+  decoders fail the same way: the TPU compiler service starts a fresh compile ("Cache file doesn't exist"), the
+  binder call `compileTfLiteSubgraph` returns after 13 s with `DEAD_OBJECT` (the compiler process died, most
+  likely at its 4096 MB virtual-memory limit), "Node number 1329 (edgetpu-custom-op-2) failed to prepare", and
+  GCam logs "Final image not found. Promoting already saved secondary original image to primary." So RRDB at
+  256² is too big for the on-device compiler; float16 vs float32 does not matter.
+- `lsdirc` on the phone is soft: 4xLSDIRCompactC is trained on mild degradations and keeps the optical blur of a
+  100x crop (reproduced on CPU with a 320 px, sigma 0.8 blurred card). `--presharpen A` (3x3 unsharp mask before
+  the upscaler) brings the edges back without x4v3's painted look. Package: `lsus1`, `lsus2`, `esr`.
+- The unprocessed shot is kept: every Pro Res photo is a burst of `…BURST-01.COVER.jpg` (ZoomPlus result) and
+  `…BURST-02.original.jpg`.

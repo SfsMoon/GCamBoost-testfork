@@ -2,15 +2,15 @@
 # Build the RRDB (ESRGAN x4) Pro Res Zoom stub packages. Used by .github/workflows/build-sr-models.yml;
 # runs locally too (needs python3 with tensorflow-cpu, pillow, flatbuffers).
 #
-#   build_sr_models.sh OUT_DIR
+#   build_sr_models.sh OUT_DIR [--rrdb]
 #
 # Downloads the upscaler weights (not stored in this repo), builds encoder/decoder with make_esr_pipeline.py
 # and packs each variant with the seg/aux/unet_v_auto stubs of stubs/centaur_esr.zip, ready for
 # install_stub.sh DIR unet_v_auto. All models by Phhofm (github.com/Phhofm/models, CC-BY-4.0):
-#   lsdirc    4xLSDIRCompactC, compact (SRVGGNet) like the working esr decoder, 0.6M params
-#   nomos     4xNomos8kSC, ESRGAN RRDB, 16.7M params, float32 weights
-#   webphoto  4xNomosWebPhoto_esrgan, ESRGAN RRDB, float32 weights
-# (float16 weights add a DEQUANTIZE op per weight; the on-device TPU service refused such an RRDB decoder.)
+#   lsus1, lsus2  4xLSDIRCompactC (compact, 0.6M params) after a 3x3 unsharp mask of amount 1 / 2
+#   esr           the current realesr-general-x4v3 decoder, for an A/B
+# RRDB models (4xNomos8kSC etc., --rrdb) are built only on request: the on-device TPU compiler dies after
+# ~13 s on them (DEAD_OBJECT), float16 or float32 alike.
 set -euo pipefail
 OUT=$(realpath -m "${1:?usage: build_sr_models.sh OUT_DIR}")
 HERE=$(dirname "$(realpath "$0")")
@@ -31,9 +31,12 @@ build() {  # name weights extra-args...
   "$PY" "$HERE/make_esr_pipeline.py" "$OUT/weights/$w" "$OUT/pkg/$name" "$@"
   for f in seg aux unet_v_auto; do unzip -p "$HERE/stubs/centaur_esr.zip" "esr/$f.tflite" > "$OUT/pkg/$name/$f.tflite"; done
 }
-build lsdirc LSDIRCompactC.pth --arch compact
-build nomos Nomos8kSC.pth --arch rrdb
-build webphoto NomosWebPhoto.pth --arch rrdb
+build lsus1 LSDIRCompactC.pth --arch compact --presharpen 1
+build lsus2 LSDIRCompactC.pth --arch compact --presharpen 2
+if [ "${2:-}" = --rrdb ]; then
+  build nomos Nomos8kSC.pth --arch rrdb
+  build webphoto NomosWebPhoto.pth --arch rrdb
+fi
 # the current compact decoder for an A/B, and the installer
 (cd "$OUT/pkg" && unzip -oq "$HERE/stubs/centaur_esr.zip" 'esr/*')
 cp "$HERE/install_stub.sh" "$OUT/pkg/"
@@ -41,9 +44,9 @@ cp "$HERE/install_stub.sh" "$OUT/pkg/"
 cat > "$OUT/pkg/LICENSES.txt" <<'TXT'
 decoder.tflite contains the weights of models by Philip Hofmann (Phhofm), https://github.com/Phhofm/models,
 licensed CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/):
-  lsdirc/    4xLSDIRCompactC
-  nomos/     4xNomos8kSC
-  webphoto/  4xNomosWebPhoto_esrgan
+  lsus1/, lsus2/  4xLSDIRCompactC
+  nomos/          4xNomos8kSC (only in --rrdb builds)
+  webphoto/       4xNomosWebPhoto_esrgan (only in --rrdb builds)
 Converted to TensorFlow Lite without other changes. Architectures: Real-ESRGAN SRVGGNetCompact and
 ESRGAN RRDBNet (BSD-3-Clause, https://github.com/xinntao/Real-ESRGAN).
 TXT
