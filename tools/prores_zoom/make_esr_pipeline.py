@@ -21,7 +21,7 @@ which makes the denoised latent equal the encoder latent.
 Why 256^2: at 100x on a 48 MP 5x tele the real detail in the frame is ~400 px
 across, and the latent cannot carry more than 128^2 x 8 values anyway.
 
-Usage: python make_esr_pipeline.py WEIGHTS_PTH OUT_DIR [--arch compact|rrdb] [--phase-tail] [--fp16]
+Usage: python make_esr_pipeline.py WEIGHTS_PTH OUT_DIR [--arch compact|rrdb] [--phase-tail] [--fp16] [--wide] [--presharpen A]
          [--wdn WDN_PTH --dn 0.5] [--check IMAGE]
 """
 import argparse
@@ -60,12 +60,45 @@ def main():
                     help="unsharp mask (3x3 box) of this amount on the 256^2 picture before the upscaler; "
                          "for models trained on mild degradations (e.g. 4xLSDIRCompactC), which keep the "
                          "optical blur of a 100x crop")
+    ap.add_argument("--wide", action="store_true",
+                    help="pack the latent flat: luma 341^2 + Cb/Cr 85^2 + min/max (1.8x the luma samples "
+                         "of the 256^2 4:2:0 layout); the upscaler output 1364^2 is resized to 1024^2")
     a = ap.parse_args()
     if a.arch == "rrdb":
         sr = rrdb_tf.build(a.weights, phase_tail=a.phase_tail)
     else:
         sr = esrgan_tf.build(a.weights, a.wdn, a.dn) if a.wdn else esrgan_tf.build(a.weights)
     os.makedirs(a.out, exist_ok=True)
+
+    L, C = 341, 85                      # 341^2 + 2 * 85^2 + 341 = 128 * 128 * 8
+    NL, NC = L * L, 2 * C * C
+    NF = 128 * 128 * 8 - NL - NC
+
+    def enc_wide(image_inputs):
+        lo = tf.reduce_min(image_inputs)
+        hi = tf.reduce_max(image_inputs)
+        x = (image_inputs - lo) / tf.maximum(hi - lo, 1e-6)
+        y, cb, cr = rgb2ycc(x)
+        y = tf.nn.avg_pool2d(y, 3, 3, "VALID")                        # 341^2
+        c = tf.nn.avg_pool2d(tf.concat([cb, cr], -1), 12, 12, "VALID")  # 85^2
+        f = tf.concat([tf.ones((1, NF // 2)) * lo, tf.ones((1, NF - NF // 2)) * hi], -1)
+        flat = tf.concat([tf.reshape(y, (1, NL)), tf.reshape(c, (1, NC)), f], -1)
+        return {"output_0": tf.reshape(flat, (1, 128, 128, 8))}
+
+    def dec_wide(latents):
+        flat = tf.reshape(latents, (1, 128 * 128 * 8))
+        lo = tf.reduce_mean(flat[:, NL + NC:NL + NC + NF // 2])
+        hi = tf.reduce_mean(flat[:, NL + NC + NF // 2:])
+        y = tf.reshape(flat[:, :NL], (1, L, L, 1))
+        c = tf.reshape(flat[:, NL:NL + NC], (1, C, C, 2))
+        c = tf.image.resize(c, (L, L), method="bilinear")
+        x = tf.clip_by_value(ycc2rgb(y, c[..., 0:1], c[..., 1:2]), 0.0, 1.0)
+        if a.presharpen:
+            blur = tf.nn.avg_pool2d(x, 3, 1, "SAME")
+            x = tf.clip_by_value(x + a.presharpen * (x - blur), 0.0, 1.0)
+        out = tf.clip_by_value(sr(x), 0.0, 1.0)                       # 1364^2
+        out = tf.nn.avg_pool2d(tf.image.resize(out, (2048, 2048), method="bilinear"), 2, 2, "VALID")
+        return {"output_0": out * (hi - lo) + lo}
 
     def enc(image_inputs):
         lo = tf.reduce_min(image_inputs)
@@ -89,6 +122,8 @@ def main():
         out = tf.clip_by_value(sr(x), 0.0, 1.0)
         return {"output_0": out * (hi - lo) + lo}
 
+    if a.wide:
+        enc, dec = enc_wide, dec_wide
     models = {"encoder": patch(convert(enc, [("image_inputs", (1, 1024, 1024, 3))])),
               "decoder": patch(convert(dec, [("latents", (1, 128, 128, 8))], fp16=a.fp16))}
     for n, buf in models.items():
@@ -108,7 +143,9 @@ def main():
         idd.set_tensor(idd.get_input_details()[0]["index"], z); idd.invoke()
         y = idd.get_tensor(idd.get_output_details()[0]["index"])
         mse = float(np.mean(((y - x) / 2.0) ** 2))
-        print("lo/hi", float(z[0, 0, 0, 6]), float(z[0, 0, 0, 7]), "round trip PSNR %.2f dB" % (10 * np.log10(1.0 / mse)))
+        zf = z.reshape(-1)
+        lohi = (zf[NL + NC], zf[-1]) if a.wide else (z[0, 0, 0, 6], z[0, 0, 0, 7])
+        print("lo/hi", float(lohi[0]), float(lohi[1]), "round trip PSNR %.2f dB" % (10 * np.log10(1.0 / mse)))
         Image.fromarray(np.uint8(np.clip((y[0] + 1) / 2 * 255, 0, 255))).save(os.path.join(a.out, "check_roundtrip.png"))
 
 

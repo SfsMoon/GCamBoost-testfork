@@ -484,3 +484,23 @@ layer that uses them. The bf16 runs between them give each layer's size directly
   the upscaler) brings the edges back without x4v3's painted look. Package: `lsus1`, `lsus2`, `esr`.
 - The unprocessed shot is kept: every Pro Res photo is a burst of `…BURST-01.COVER.jpg` (ZoomPlus result) and
   `…BURST-02.original.jpg`.
+
+### Phone test of the compact decoders, and the wide latent
+
+Same label, three shots (run 17): `esr` (x4v3) draws clean big letters but invents the small line
+("SOFTENER - ASSOUPLISSANT" became blocks of fake glyphs); `lsus2` (LSDIRCompactC, unsharp 2) is the only one
+where the small line reads right, at the cost of grain, a grey white and a visible 256^2 pixel step.
+All ran on the TPU (~9 s per shot).
+
+The 256^2 4:2:0 layout spends 2 of the 8 latent channels on two numbers (min, max). `--wide` packs the latent
+flat instead: luma 341^2 (3x3 average of the 1024^2 input), Cb/Cr 85^2 (12x12 average), min/max in the last
+341 values (341^2 + 2*85^2 + 341 = 128*128*8). That is 1.78x the luma samples. The decoder runs the x4 model
+on 341^2 and brings the 1364^2 result to 1024^2 (bilinear to 2048^2, 2x2 average). Only RESHAPE is new in the
+graphs (no TRANSPOSE). CPU simulation (LSDIRCompactC, 0.007 latent noise, blur 0.8):
+
+| real detail | 256^2, us 2 | 341^2-ish (336), us 1 | 336, us 2 |
+|---|---|---|---|
+| 420 px | 19.16 dB | 23.85 dB | 22.76 dB |
+| 600 px | 17.30 dB | 24.18 dB | 20.88 dB |
+
+The smallest test text goes from broken to readable, with less halo. Packages: `wide1`, `wide15`, `wide2`.
