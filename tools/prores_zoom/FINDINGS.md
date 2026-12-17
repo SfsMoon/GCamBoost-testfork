@@ -511,3 +511,19 @@ wide decoder for 67 s ("Too many instructions" warnings, peak RSS 1.4 GB); the r
 and the run itself is ~1.5 s. Even with the sticker 9% smaller in frame, `wide1` reads the phone number that
 `lsus2` turns into blocks; `wide15` also reads "ОХОРОНА" on the logo and part of the address line. `wide15`
 is the pick; unsharp 2 is not needed.
+
+### Offline compile (Termux, tpu_offline_probe.sh) and the service cache
+
+* `wide15` compiles in Termux too: encoder 5 s → 19.9 MB (the flat RESHAPE packing), decoder 59 s, peak RSS
+  2.5 GB → 152 MB.
+* Service cache entry (`/data/vendor/edgetpu/cache/<model_token>_1000`) = `u32 len` + header proto
+  {1: compiler "gchips.20260810.1.004", 2: model_token, 3: 1, 5: body size, 7: trailer size, 8: 1}
+  + the compiled package (byte size equal to the library output, starts `20 0e 00 00 "DGC0"`)
+  + trailer = the CompilerServiceOptions the service used {1: model_token "14601883907229059904", 3: 16,
+  9: ?, 11: 1, 14: "encoder", 15: public model id "txe6ycx4da##OJi94EcU", 16: 1, 17: 1, 18: 0}.
+  The library's own cache file (`tpu_compile`, cache_dir in Termux) has the same layout with our options.
+* `<entry>_checksum` (44-48 B) = proto {1: {1: u64, 2: u64}, 2: {1: u64, 2: u64}}: two 128-bit hashes.
+* The RRDB decoders (`nomos`, `nomos_wide`) fail offline too, at 0.5 / 1 GB RSS, so not the 4 GB limit:
+  `_exit(1)` from CHECK(`first_cut_size <= Size()`) (0x345eb84 in the P8P lib, an interval split called
+  from the tensor sharding pass at 0xba2134, near "shard.tensor.Size() % z_dim == 0").
+  `make_rrdb_probes.py` builds RRDB pieces with random weights to find the layer.

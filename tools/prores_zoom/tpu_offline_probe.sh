@@ -36,7 +36,7 @@ log "device $(getprop ro.product.device) build $(getprop ro.build.id), RAM $(awk
 REF=$HOME/sr/wide15/decoder.tflite
 su -c "ls -la /data/vendor/edgetpu/cache/" > "$P/vcache_ls.txt" 2>&1
 log "service cache: $(grep -c '^-' "$P/vcache_ls.txt") files"
-if [ -f "$REF" ]; then
+if [ -f "$REF" ] && [ $# -eq 0 ]; then
   su -c "find /data/vendor/edgetpu/cache -type f -newer '$REF' -size -65536k -exec cp {} '$P/vcache/' \; ; chown -R $(id -u):$(id -g) '$P/vcache'"
 fi
 (cd "$P/vcache" && for f in *; do [ -f "$f" ] && log "  vcache $f $(stat -c %s "$f") $(sha256sum "$f" | cut -c1-16)"; done)
@@ -58,7 +58,7 @@ compile() {  # model name
   wait $pid; local rc=$?
   t1=$(date +%s)
   log "   exit $rc after $((t1 - t0)) s, peak RSS $((hwm / 1024)) MB"
-  grep -E "rc=|status|wrote|trap|#0" "$P/$n.log" | head -12 | tee -a "$REP"
+  grep -E "rc=|status|wrote|trap|#0|Check failed|^[FE][0-9]{4} " "$P/$n.log" | head -12 | tee -a "$REP"
   for f in $(ls -1 "$C" | grep -vxF -f "$P/c_before"); do
     log "   cache file $f $(stat -c %s "$C/$f") $(sha256sum "$C/$f" | cut -c1-16)"
     mv "$C/$f" "$P/out/$n.cachefile"

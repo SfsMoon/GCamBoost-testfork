@@ -36,3 +36,13 @@ jobs:
           name: centaur_rrdb-${{ github.sha }}
           path: out/centaur_rrdb.zip
           compression-level: 0
+
+      - name: Build RRDB compiler probes
+        run: |
+          cd tools/prores_zoom && python make_rrdb_probes.py ../../out/probes
+          cp tpu_offline_probe.sh ../../out/probes/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rrdb_probes-${{ github.sha }}
+          path: out/probes
