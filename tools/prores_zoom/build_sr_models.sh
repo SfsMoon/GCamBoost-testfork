@@ -10,8 +10,8 @@
 #   lsus2         4xLSDIRCompactC (compact, 0.6M params) after a 3x3 unsharp mask of amount 2, 256^2 4:2:0 latent
 #   wide1/15/2    the same model on the flat-packed latent (luma 341^2, chroma 85^2), unsharp 1 / 1.5 / 2
 #   esr           the current realesr-general-x4v3 decoder, for an A/B
-# RRDB models (4xNomos8kSC etc., --rrdb) are built only on request: the on-device TPU compiler dies after
-# ~13 s on them (DEAD_OBJECT), float16 or float32 alike.
+# --rrdb also builds centaur_rrdb.zip with 4xNomos8kSC (RRDB) decoders, 256^2 and wide: the on-device TPU
+# compiler service dies after ~13 s on them (DEAD_OBJECT), so they are for offline compiles with tpu_compile.
 set -euo pipefail
 OUT=$(realpath -m "${1:?usage: build_sr_models.sh OUT_DIR}")
 HERE=$(dirname "$(realpath "$0")")
@@ -25,7 +25,6 @@ fetch() {  # url file sha256
 R=https://github.com/Phhofm/models/releases/download
 fetch $R/4xNomos8kSC/4xNomos8kSC.pth Nomos8kSC.pth d73b89267320411c7eb0ec7ab56ab17f1044f2408fed211588cee845bee48407
 fetch $R/4xLSDIRCompactC/4xLSDIRCompactC.pth LSDIRCompactC.pth 4e31d4b0fbc7cf19a91bdf8af25f129a1ce26726e69e2f1df732060e064b9adc
-fetch $R/4xNomosWebPhoto_esrgan/4xNomosWebPhoto_esrgan.pth NomosWebPhoto.pth 131bb044af9fff0c748e460df1dce5aff018e2cd44340bbc6d97e683cdc0d491
 
 build() {  # name weights extra-args...
   local name=$1 w=$2; shift 2
@@ -36,10 +35,6 @@ build lsus2 LSDIRCompactC.pth --arch compact --presharpen 2
 build wide1 LSDIRCompactC.pth --arch compact --wide --presharpen 1
 build wide15 LSDIRCompactC.pth --arch compact --wide --presharpen 1.5
 build wide2 LSDIRCompactC.pth --arch compact --wide --presharpen 2
-if [ "${2:-}" = --rrdb ]; then
-  build nomos Nomos8kSC.pth --arch rrdb
-  build webphoto NomosWebPhoto.pth --arch rrdb
-fi
 # the current compact decoder for an A/B, and the installer
 (cd "$OUT/pkg" && unzip -oq "$HERE/stubs/centaur_esr.zip" 'esr/*')
 cp "$HERE/install_stub.sh" "$HERE/run_stub_tests.sh" "$OUT/pkg/"
@@ -48,11 +43,27 @@ cat > "$OUT/pkg/LICENSES.txt" <<'TXT'
 decoder.tflite contains the weights of models by Philip Hofmann (Phhofm), https://github.com/Phhofm/models,
 licensed CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/):
   lsus2/, wide1/, wide15/, wide2/  4xLSDIRCompactC
-  nomos/          4xNomos8kSC (only in --rrdb builds)
-  webphoto/       4xNomosWebPhoto_esrgan (only in --rrdb builds)
+  nomos/, nomos_wide/  4xNomos8kSC (centaur_rrdb.zip)
 Converted to TensorFlow Lite without other changes. Architectures: Real-ESRGAN SRVGGNetCompact and
 ESRGAN RRDBNet (BSD-3-Clause, https://github.com/xinntao/Real-ESRGAN).
 TXT
 rm -f "$OUT/centaur_sr.zip"
 (cd "$OUT/pkg" && rm -f */check_roundtrip.png && zip -qr ../centaur_sr.zip .)
 ls -la "$OUT/centaur_sr.zip"
+
+# RRDB decoders go to a separate centaur_rrdb.zip: too big for the on-device compiler service, kept for
+# offline compiles with tpu_compile (tpu_offline_probe.sh)
+if [ "${2:-}" = --rrdb ]; then
+  build() {  # name weights extra-args...
+    local name=$1 w=$2; shift 2
+    "$PY" "$HERE/make_esr_pipeline.py" "$OUT/weights/$w" "$OUT/rrdb/$name" "$@"
+    for f in seg aux unet_v_auto; do unzip -p "$HERE/stubs/centaur_esr.zip" "esr/$f.tflite" > "$OUT/rrdb/$name/$f.tflite"; done
+  }
+  mkdir -p "$OUT/rrdb"
+  build nomos Nomos8kSC.pth --arch rrdb
+  build nomos_wide Nomos8kSC.pth --arch rrdb --wide
+  cp "$OUT/pkg/LICENSES.txt" "$HERE/install_stub.sh" "$HERE/run_stub_tests.sh" "$HERE/tpu_offline_probe.sh" "$OUT/rrdb/"
+  rm -f "$OUT/centaur_rrdb.zip"
+  (cd "$OUT/rrdb" && rm -f */check_roundtrip.png && zip -qr ../centaur_rrdb.zip .)
+  ls -la "$OUT/centaur_rrdb.zip"
+fi

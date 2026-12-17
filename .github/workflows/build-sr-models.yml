@@ -23,10 +23,16 @@ jobs:
         run: pip install tensorflow-cpu==2.22.0 pillow flatbuffers
 
       - name: Build packages
-        run: bash tools/prores_zoom/build_sr_models.sh out
+        run: bash tools/prores_zoom/build_sr_models.sh out --rrdb
 
       - uses: actions/upload-artifact@v4
         with:
           name: centaur_sr-${{ github.sha }}
           path: out/centaur_sr.zip
+          compression-level: 0
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: centaur_rrdb-${{ github.sha }}
+          path: out/centaur_rrdb.zip
           compression-level: 0
