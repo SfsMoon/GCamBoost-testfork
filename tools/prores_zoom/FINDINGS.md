@@ -504,3 +504,10 @@ graphs (no TRANSPOSE). CPU simulation (LSDIRCompactC, 0.007 latent noise, blur 0
 | 600 px | 17.30 dB | 24.18 dB | 20.88 dB |
 
 The smallest test text goes from broken to readable, with less halo. Packages: `wide1`, `wide15`, `wide2`.
+
+Phone (run 18, a sticker with a phone number and a small address line): all of `wide*` ran fully on the TPU
+(124/124 decoder nodes delegated). The first shot after an install takes ~75 s because the ODC compiles the
+wide decoder for 67 s ("Too many instructions" warnings, peak RSS 1.4 GB); the result is cached by model id,
+and the run itself is ~1.5 s. Even with the sticker 9% smaller in frame, `wide1` reads the phone number that
+`lsus2` turns into blocks; `wide15` also reads "ОХОРОНА" on the logo and part of the address line. `wide15`
+is the pick; unsharp 2 is not needed.
