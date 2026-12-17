@@ -561,3 +561,9 @@ as custom-op nodes by tensor name (`dgc_pack.assemble`, keeping the plain decode
 The plain pieces run on CPU give exactly the whole net's output (max diff 0). 4xNomos8kSC at 256^2, 2 RRDBs per
 piece: 13 pieces, ~2.5 min each under qemu, decoder 194 MB. The compact `lsus2` decoder compiled here is
 5,319,856 B, the same as its entry in the phone's service cache.
+
+Phone (run 19): both precompiled decoders load with no compile at all. The delegate takes each custom-op node on
+its own ("Replacing 1 out of 13 node(s) with delegate (edgetpu-custom-op-2)" x13). 4xNomos8kSC at 256^2 runs in
+~2.6 s (shutter to `ZoomPlus c` ~4.6 s). On a brick wall with a painted sign it is far cleaner than `lsus2`:
+straight mortar lines and flat paint instead of grain and colour fringes. The wide build (341^2, 24 pieces of one
+RRDB; piece 0 with the flat unpack is 156 MB) gives a 556 MB decoder.
