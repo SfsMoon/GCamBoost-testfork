@@ -61,10 +61,11 @@ def main():
         x = tf.clip_by_value(ycc2rgb(y, c[..., 0:1], c[..., 1:2]), 0.0, 1.0)
         if M != 2 * S:
             x = tf.image.resize(x, (M, M), method="bilinear")
-        # marker mask built from the input, so the converter cannot fold it into a big constant
-        one = tf.ones((1, 48, 48, 1)) * (1.0 + 1e-20 * lo)
-        mark = tf.pad(one, [[0, 0], [0, M - 48], [0, M - 48], [0, 0]])
-        x = x * (1.0 - mark) + mark * tf.constant(color)
+        # marker: replace the corner by slicing and concatenation (a PAD-built mask crashes the
+        # on-device compiler with a null dereference; a constant mask works but is a big file)
+        block = tf.ones((1, 48, 48, 3)) * tf.constant(color) + 1e-20 * lo
+        top = tf.concat([block, x[:, :48, 48:]], 2)
+        x = tf.concat([top, x[:, 48:]], 1)
         return {"output_0": x * (hi - lo) + lo}
 
     lat = (1, S, S, 8)

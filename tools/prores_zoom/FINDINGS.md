@@ -594,3 +594,8 @@ RRDB; piece 0 with the flat unpack is 156 MB) gives a 556 MB decoder.
   - from shutter to result: 3.8 s for `big128` and 4.7 s for `big256`.
 - So GCam's native pipeline takes the latent shape from the models. The 128²x8 bottleneck was ours, not GCam's.
 - Next probe (`centaur_big2.zip`): latent 512² (luma at the full 1024²), decoder output 2048², and encoder input 2048².
+- Run 23 (`lat512`, `out2048`, `in2048`): no Pro Res result. `edgetpu_vendor_service` crashed in `CompileTfliteFlatbuffer2` (SIGSEGV at 0x10), so the failure was the on-device compiler, not GCam. The same crash reproduces under qemu:
+  - a marker mask built with PAD crashes the compiler; the 48x48 corner is now replaced by slice + concat;
+  - a decoder that depth-to-spaces straight to a 1024² output with no resize (latent 512², `lat512`) still fails (`_exit(1)`);
+  - decoders with 2048² outputs (latent 256² or 512²), the 2048²-input encoder, and the 512² UNet all compile.
+- `odc_emu.sh` is now the pre-flight check for every probe, before it goes to the phone.
