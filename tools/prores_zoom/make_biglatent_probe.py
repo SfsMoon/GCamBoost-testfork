@@ -9,12 +9,15 @@ Layout (the 256^2 base layout of make_esr_pipeline.py scaled to S):
   ch 0..3  luma at 2S x 2S as space_to_depth(2)
   ch 4, 5  Cb, Cr at S x S
   ch 6, 7  min / max of the input
-The decoder rebuilds the 2S^2 picture, resizes it bilinearly to 1024^2 and
+The decoder rebuilds the 2S^2 picture, resizes it bilinearly to the output size and
 draws a green 48x48 marker in the top-left corner, so the photo shows that the
 big-latent path reached the output. No upscaler: this only tests the shapes,
 and at S = 256 the photo keeps 512^2 of real luma.
 
-Usage: python make_biglatent_probe.py OUT [--size 256]
+--in and --out change the encoder input and decoder output sizes, to test
+whether GCam follows the model's shapes there too.
+
+Usage: python make_biglatent_probe.py OUT [--size 256] [--in 1024] [--out 1024] [--color 0,1,0]
 """
 import argparse
 import os
@@ -28,17 +31,21 @@ import make_stub_pipeline as msp
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("out")
-    ap.add_argument("--size", type=int, default=256)
+    ap.add_argument("--size", type=int, default=256, help="latent height/width")
+    ap.add_argument("--in", dest="inp", type=int, default=1024, help="encoder input size")
+    ap.add_argument("--out", dest="outp", type=int, default=1024, help="decoder output size")
+    ap.add_argument("--color", default="0,1,0", help="marker RGB in [0,1]")
     a = ap.parse_args()
-    S = a.size
-    assert 1024 % (2 * S) == 0, "2 * size must divide 1024"
+    S, N, M = a.size, a.inp, a.outp
+    color = [float(v) for v in a.color.split(",")]
+    assert N % (2 * S) == 0, "2 * size must divide the input size"
     os.makedirs(a.out, exist_ok=True)
 
     def enc(image_inputs):
         lo = tf.reduce_min(image_inputs)
         hi = tf.reduce_max(image_inputs)
         x = (image_inputs - lo) / tf.maximum(hi - lo, 1e-6)
-        k = 1024 // (2 * S)
+        k = N // (2 * S)
         if k > 1:
             x = tf.nn.avg_pool2d(x, k, k, "VALID")
         y, cb, cr = rgb2ycc(x)
@@ -52,16 +59,17 @@ def main():
         y = tf.nn.depth_to_space(latents[..., 0:4], 2)
         c = tf.image.resize(latents[..., 4:6], (2 * S, 2 * S), method="bilinear")
         x = tf.clip_by_value(ycc2rgb(y, c[..., 0:1], c[..., 1:2]), 0.0, 1.0)
-        x = tf.image.resize(x, (1024, 1024), method="bilinear")
-        ii = tf.range(1024)
-        m = tf.cast(ii < 48, tf.float32)
-        mark = (m[:, None] * m[None, :])[None, :, :, None]
-        x = x * (1.0 - mark) + mark * tf.constant([0.0, 1.0, 0.0])
+        if M != 2 * S:
+            x = tf.image.resize(x, (M, M), method="bilinear")
+        # marker mask built from the input, so the converter cannot fold it into a big constant
+        one = tf.ones((1, 48, 48, 1)) * (1.0 + 1e-20 * lo)
+        mark = tf.pad(one, [[0, 0], [0, M - 48], [0, M - 48], [0, 0]])
+        x = x * (1.0 - mark) + mark * tf.constant(color)
         return {"output_0": x * (hi - lo) + lo}
 
     lat = (1, S, S, 8)
     models = {
-        "encoder": msp.patch(msp.convert(enc, [("image_inputs", (1, 1024, 1024, 3))])),
+        "encoder": msp.patch(msp.convert(enc, [("image_inputs", (1, N, N, 3))])),
         "decoder": msp.patch(msp.convert(dec, [("latents", lat)])),
     }
 

@@ -585,3 +585,12 @@ RRDB; piece 0 with the flat unpack is 156 MB) gives a 556 MB decoder.
   - all five overrides were logged, and the original MDD files stay untouched;
   - `pre_nomos` takes 4.4–4.5 s from shutter to `ZoomPlus c`; `pre2` (wide Nomos, 24 pieces) takes 6.9–7.0 s;
   - on the same label (the "Calibrate" key of a device panel), `pre2` reads cleanly where `pre_nomos` smears the letters. The focus also differed between the two shots, so the gap is partly focus, but it matches the +1.1 dB text gain the wide layout showed on CPU.
+
+## The latent size is not fixed
+
+- `make_biglatent_probe.py` builds plain-pixel stubs (no upscaler) with any latent size, plus a 48x48 marker. Phone run 22:
+  - `big128` (control) and `big256` (latent [1,256,256,8], luma 512²) both finish with `ZoomPlus c` and the green marker in the photo;
+  - the on-device compiler handles the bigger models in about 2 s;
+  - from shutter to result: 3.8 s for `big128` and 4.7 s for `big256`.
+- So GCam's native pipeline takes the latent shape from the models. The 128²x8 bottleneck was ours, not GCam's.
+- Next probe (`centaur_big2.zip`): latent 512² (luma at the full 1024²), decoder output 2048², and encoder input 2048².
