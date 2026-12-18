@@ -567,3 +567,17 @@ its own ("Replacing 1 out of 13 node(s) with delegate (edgetpu-custom-op-2)" x13
 ~2.6 s (shutter to `ZoomPlus c` ~4.6 s). On a brick wall with a painted sign it is far cleaner than `lsus2`:
 straight mortar lines and flat paint instead of grain and colour fringes. The wide build (341^2, 24 pieces of one
 RRDB; piece 0 with the flat unpack is 156 MB) gives a 556 MB decoder.
+
+## MDD drops replaced models; models now served through a hook
+
+- After two days the 100x zoom was gone: GCam's Model download page showed Pro Zoom as not downloaded. The module and its flags were fine.
+- MDD metadata (`shared_prefs/gms_icing_mdd_shared_files.xml`, `gms_icing_mdd_groups.xml`):
+  - the five files our old `install_stub.sh` overwrote had file status 6;
+  - the four untouched files kept status 4 (download complete);
+  - the `centaur` group key had `downloaded` = false.
+  - The shared files entry was rewritten at night (charging, Wi-Fi maintenance), so MDD's periodic maintenance re-checks the sha1 of the files (FileValidator `wdn`, InputStream read) and drops the group.
+- GCam opens each centaur model for the native pipeline with `ParcelFileDescriptor.open(file, MODE_READ_ONLY)` (MobStore backend `xmt.c`, called from `tpz.a`).
+- Fix:
+  - `CentaurModelHook` hooks that framework method and returns `files/gcamboost_centaur/<same datadownloadfile_N>` when it exists;
+  - `install_stub.sh` finds the original files by sha1, copies our models there (owner and SELinux label of `files/`), and never writes into MDD's folder; `install_stub.sh --off` removes them;
+  - the MDD copies stay original, so verification passes.
