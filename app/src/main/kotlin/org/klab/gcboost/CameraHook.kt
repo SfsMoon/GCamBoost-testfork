@@ -14,7 +14,10 @@ class CameraHook(private val module: MainHook) {
         module.logMessage(Log.INFO, "GCamBoost", "Hooking into GoogleCamera...")
         setupTraceHook(param)
         hookZoomPlusNative(param)
-        if (DeviceHelper.isHundredXZoomEnabledForDevice()) BobaCropHook(module).install(param)
+        if (DeviceHelper.isHundredXZoomEnabledForDevice()) {
+            BobaCropHook(module).install(param)
+            CentaurModelHook(module).install()
+        }
     }
 
     // Debug: log what the native ZoomPlus (centaur) pipeline answers. The JNI class name is not obfuscated.
