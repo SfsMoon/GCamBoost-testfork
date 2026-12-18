@@ -581,3 +581,7 @@ RRDB; piece 0 with the flat unpack is 156 MB) gives a 556 MB decoder.
   - `CentaurModelHook` hooks that framework method and returns `files/gcamboost_centaur/<same datadownloadfile_N>` when it exists;
   - `install_stub.sh` finds the original files by sha1, copies our models there (owner and SELinux label of `files/`), and never writes into MDD's folder; `install_stub.sh --off` removes them;
   - the MDD copies stay original, so verification passes.
+- Phone test with the hook (run 20–21, about 57–65x):
+  - all five overrides were logged, and the original MDD files stay untouched;
+  - `pre_nomos` takes 4.4–4.5 s from shutter to `ZoomPlus c`; `pre2` (wide Nomos, 24 pieces) takes 6.9–7.0 s;
+  - on the same label (the "Calibrate" key of a device panel), `pre2` reads cleanly where `pre_nomos` smears the letters. The focus also differed between the two shots, so the gap is partly focus, but it matches the +1.1 dB text gain the wide layout showed on CPU.
