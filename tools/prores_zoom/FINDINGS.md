@@ -599,3 +599,8 @@ RRDB; piece 0 with the flat unpack is 156 MB) gives a 556 MB decoder.
   - a decoder that depth-to-spaces straight to a 1024² output with no resize (latent 512², `lat512`) still fails (`_exit(1)`);
   - decoders with 2048² outputs (latent 256² or 512²), the 2048²-input encoder, and the 512² UNet all compile.
 - `odc_emu.sh` is now the pre-flight check for every probe, before it goes to the phone.
+- Run 24 (`big256o2048`, decoder compiled on the phone) hung the phone and soft-rebooted it:
+  - after the shot, `edgetpu_vendor_service` started compiling the 2048²-output decoder (`DarwiNN compiler before CompileTfliteFlatbuffer2` with no "after");
+  - 30 s later lowmemorykiller was killing every background app;
+  - about 2 min later the system restarted.
+  - The same compile under qemu takes about 170 s. Big models must be precompiled (`dgc_pack.py wrap`), never left to the on-device compiler.
