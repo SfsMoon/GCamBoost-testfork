@@ -604,3 +604,33 @@ RRDB; piece 0 with the flat unpack is 156 MB) gives a 556 MB decoder.
   - 30 s later lowmemorykiller was killing every background app;
   - about 2 min later the system restarted.
   - The same compile under qemu takes about 170 s. Big models must be precompiled (`dgc_pack.py wrap`), never left to the on-device compiler.
+
+## 2048² output and a 512² latent work
+
+Phone run 25 (everything but the UNet, seg and aux precompiled with `odc_emu.sh`):
+
+- `out2048` (latent 512²x8, i.e. the whole 1024² luma, and a 2048² output) and `big256o2048` both finish, 3.1 s from
+  `ShotParams` to `ZoomPlus c`, no memory trouble. The markers are in the photo at half the size they had with a 1024² output.
+- `in2048` (2048² encoder input) is refused: `ZoomPlus c` returns right after loading the last model, with no error in the
+  log, and GCam saves the plain photo. The encoder input stays 1024².
+- GCam does not stretch the square to 3:4. The 48 px marker is 191x191 px in the 3072x4080 photo with a 1024² output and
+  95x95 with 2048², so the scale is 4080/1024 on both axes and only the left ~771 of 1024 columns reach the photo. A quarter
+  of the square is lost (padding or cropped scene: not known yet, `make_biglatent_probe.py --roll` shows it).
+
+## Upscaling mangles small text; back-projection fixes most of it
+
+CPU test on rendered text with a known real resolution (px across the 1024² square), luma PSNR against the truth in dB:
+
+| real px | plain stretch | pre2 (Nomos 341²) | LSDIR 512² | LSDIR 512² + back-projection at 1024² |
+|---|---|---|---|---|
+| 300 | 14.1 | - | 13.9 | 14.0 |
+| 400 | 15.3 | 15.4 | 15.4 | 15.3 |
+| 550 | 17.2 | - | 18.6 | 18.4 |
+| 730 | 19.0 | 14.9 | 19.3 | 20.6 |
+| 1000 | 20.8 | - | 18.5 | 21.4 |
+
+- So `pre2` is worse than a plain stretch as soon as the camera resolves clearly more than 341 px, and it turns small text
+  into shapes that look like letters.
+- Back-projection (`make_precompiled.py --full 1.0`): reduce the upscaled picture to 1024², add back what is missing against
+  the real 1024² luma from the latent. It needs the 512² latent. In this test it is never more than 0.1 dB below the stretch.
+- One Nomos RRDB at 512² does not compile (`Running unified stack passes failed`), so Nomos would need tiles. Not tried.

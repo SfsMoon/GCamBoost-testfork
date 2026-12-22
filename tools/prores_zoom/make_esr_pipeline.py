@@ -109,6 +109,62 @@ def layout(wide, presharpen=0.0):
 
     return (enc_wide if wide else enc_base), unpack, finish
 
+def layout_big(presharpen=0.0):
+    """Like layout(), for a 256^2x8 latent and a 2048^2 output: luma 512^2 (space_to_depth in channels 0-3),
+    Cb/Cr 256^2 (4-5), min and max (6-7). Same latent as make_biglatent_probe.py --size 256."""
+
+    def enc(image_inputs):
+        lo = tf.reduce_min(image_inputs)
+        hi = tf.reduce_max(image_inputs)
+        x = tf.nn.avg_pool2d((image_inputs - lo) / tf.maximum(hi - lo, 1e-6), 2, 2, "VALID")
+        y, cb, cr = rgb2ycc(x)
+        c = tf.nn.avg_pool2d(tf.concat([cb, cr], -1), 2, 2, "VALID")
+        one = tf.ones_like(c[..., 0:1])
+        return {"output_0": tf.concat([tf.nn.space_to_depth(y, 2), c, one * lo, one * hi], -1)}
+
+    def unpack(latents):
+        lo = tf.reduce_mean(latents[..., 6:7])
+        hi = tf.reduce_mean(latents[..., 7:8])
+        y = tf.nn.depth_to_space(latents[..., 0:4], 2)
+        c = tf.image.resize(latents[..., 4:6], (512, 512), method="bilinear")
+        x = tf.clip_by_value(ycc2rgb(y, c[..., 0:1], c[..., 1:2]), 0.0, 1.0)
+        if presharpen:
+            x = tf.clip_by_value(x + presharpen * (x - tf.nn.avg_pool2d(x, 3, 1, "SAME")), 0.0, 1.0)
+        return x, lo, hi
+
+    def finish(out, lo, hi):
+        return {"output_0": tf.clip_by_value(out, 0.0, 1.0) * (hi - lo) + lo}
+
+    return enc, unpack, finish
+
+
+def layout_full(presharpen=0.0):
+    """Lossless luma: 512^2x8 latent = luma 1024^2 (space_to_depth, 0-3), Cb/Cr 512^2 (4-5), min and max (6-7),
+    i.e. the latent of make_biglatent_probe.py --size 512. Returns unpack(latents) -> (x 512^2 for the upscaler,
+    ref 1024^2, lo, hi) and finish(sr_out 2048^2, ref, lo, hi, w): back-projection, which adds w times what the
+    upscaled picture, reduced to 1024^2, misses against the real one. The net keeps only the detail above 1024^2;
+    everything the camera really resolved comes from the camera. presharpen: unsharp mask on the 1024^2 picture
+    (5x5 box blur twice, about 3 px wide), for shots that are softer than their pixel count."""
+
+    def unpack(latents):
+        lo = tf.reduce_mean(latents[..., 6:7])
+        hi = tf.reduce_mean(latents[..., 7:8])
+        y = tf.nn.depth_to_space(latents[..., 0:4], 2)
+        c = tf.image.resize(latents[..., 4:6], (1024, 1024), method="bilinear")
+        ref = tf.clip_by_value(ycc2rgb(y, c[..., 0:1], c[..., 1:2]), 0.0, 1.0)
+        if presharpen:
+            blur = tf.nn.avg_pool2d(tf.nn.avg_pool2d(ref, 5, 1, "SAME"), 5, 1, "SAME")
+            ref = tf.clip_by_value(ref + presharpen * (ref - blur), 0.0, 1.0)
+        return tf.nn.avg_pool2d(ref, 2, 2, "VALID"), ref, lo, hi
+
+    def finish(out, ref, lo, hi, w):
+        d = ref - tf.nn.avg_pool2d(out, 2, 2, "VALID")
+        out = tf.clip_by_value(out + w * tf.image.resize(d, (2048, 2048), method="bilinear"), 0.0, 1.0)
+        return {"output_0": out * (hi - lo) + lo}
+
+    return unpack, finish
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("weights")

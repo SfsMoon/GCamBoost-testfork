@@ -22,7 +22,7 @@ import tensorflow as tf
 import dgc_pack
 import esrgan_tf
 import rrdb_tf
-from make_esr_pipeline import layout
+from make_esr_pipeline import layout, layout_big, layout_full
 from make_stub_pipeline import convert, patch
 
 LAT = "serving_default_latents:0"
@@ -35,30 +35,57 @@ def main():
     ap.add_argument("out")
     ap.add_argument("--arch", choices=("rrdb", "compact"), default="rrdb")
     ap.add_argument("--wide", action="store_true")
+    ap.add_argument("--big", action="store_true",
+                    help="256^2x8 latent, 512^2 luma, 2048^2 output; encoder and UNet: make_biglatent_probe.py "
+                         "--size 256 --out 2048")
+    ap.add_argument("--full", type=float, default=0.0, metavar="W",
+                    help="compact only: 512^2x8 latent with the whole 1024^2 luma, 2048^2 output, back-projection "
+                         "of weight W (see layout_full); encoder and UNet: make_biglatent_probe.py --size 512 --out 2048")
+    ap.add_argument("--only-piece", type=int, default=None, help="compile just this piece and stop (feasibility)")
     ap.add_argument("--presharpen", type=float, default=0.0)
     ap.add_argument("--per-piece", type=int, default=0, help="RRDBs per piece (default 1 wide, 2 otherwise)")
     ap.add_argument("-j", type=int, default=4, help="parallel compiles")
     ap.add_argument("--verify", action="store_true", help="run the plain pieces on CPU against the whole net")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
-    enc, unpack, finish = layout(a.wide, a.presharpen)
-    S = 341 if a.wide else 256
-    lat = (1, 128, 128, 8)
+    enc, unpack, finish = layout_big(a.presharpen) if a.big else layout(a.wide, a.presharpen)
+    S = 512 if a.big else 341 if a.wide else 256
+    lat = (1, 256, 256, 8) if a.big else (1, 128, 128, 8)
     sr = rrdb_tf.build(a.weights) if a.arch == "rrdb" else esrgan_tf.build(a.weights)
 
+    if a.full:
+        assert a.arch == "compact"
+        lat = (1, 512, 512, 8)
+        unpack, fin = layout_full(a.presharpen)
+
     def whole(latents):
+        if a.full:
+            x, ref, lo, hi = unpack(latents)
+            return fin(sr(x), ref, lo, hi, a.full)
         x, lo, hi = unpack(latents)
         return finish(sr(x), lo, hi)
 
     template = patch(convert(whole, [("latents", lat)]))
     open(os.path.join(a.out, "plain_decoder.tflite"), "wb").write(template)
-    open(os.path.join(a.out, "encoder.tflite"), "wb").write(patch(convert(enc, [("image_inputs", (1, 1024, 1024, 3))])))
+    if not a.full:
+        open(os.path.join(a.out, "encoder.tflite"), "wb").write(
+            patch(convert(enc, [("image_inputs", (1, 1024, 1024, 3))])))
 
     pieces = []  # (tflite bytes)
-    if a.arch == "compact":
+    if a.full:
+        def p0(latents):
+            return {"h": sr.body(unpack(latents)[0])}
+
+        def p1(latents, h):
+            x, ref, lo, hi = unpack(latents)
+            return fin(sr.tail(x, h), ref, lo, hi, a.full)
+        pieces.append(dgc_pack.rename_io(convert(p0, [("latents", lat)]), {"latents": LAT, "h": "h"}))
+        pieces.append(dgc_pack.rename_io(convert(p1, [("latents", lat), ("h", (1, 512, 512, 48))]),
+                                         {"latents": LAT, "h": "h", "output_0": OUT}))
+    elif a.arch == "compact":
         pieces.append(template)
     else:
-        k = a.per_piece or (1 if a.wide else 2)
+        k = a.per_piece or (1 if a.wide or a.big else 2)
         n = sr.n
         groups = [list(range(i, min(i + k, n))) for i in range(0, n, k)]
         fshape = (1, S, S, 64)
@@ -94,7 +121,7 @@ def main():
         print("piece", i, dgc_pack.io_tensors(p), flush=True)
 
     if a.verify:
-        verify(template, pieces)
+        verify(template, pieces, lat)
 
     here = os.path.dirname(os.path.abspath(__file__))
 
@@ -106,6 +133,8 @@ def main():
         r = subprocess.run([os.path.join(here, "odc_emu.sh"), p, p[:-7] + "_odc"], capture_output=True, text=True)
         print(r.stdout.strip(), flush=True)
         return r.returncode
+    if a.only_piece is not None:
+        raise SystemExit(comp(paths[a.only_piece]))
     with ThreadPoolExecutor(a.j) as ex:
         if any(list(ex.map(comp, paths))):
             raise SystemExit("compile failed")
@@ -118,10 +147,10 @@ def main():
     print("decoder.tflite", len(out), "B,", len(pieces), "pieces")
 
 
-def verify(template, pieces):
+def verify(template, pieces, lat):
     """Run the plain pieces in order on CPU (tensors by name) and compare with the whole decoder."""
     rng = np.random.default_rng(0)
-    z = rng.uniform(0, 1, (1, 128, 128, 8)).astype(np.float32)
+    z = rng.uniform(0, 1, lat).astype(np.float32)
     def run(buf, feeds):
         it = tf.lite.Interpreter(model_content=buf)
         it.allocate_tensors()

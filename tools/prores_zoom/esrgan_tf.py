@@ -39,17 +39,26 @@ def build(weights, wdn=None, strength=1.0):
     layers[-1] = (w[..., perm], b[perm], None)
     layers = [(tf.constant(w), tf.constant(b), None if a is None else tf.constant(a)) for w, b, a in layers]
 
-    def f(x):
+    def body(x):
+        """All the convolutions: [N,H,W,3] -> [N,H,W,48], before the pixel shuffle"""
         h = x
         for w, b, a in layers:
             h = tf.nn.conv2d(tf.pad(h, [[0, 0], [1, 1], [1, 1], [0, 0]]), w, 1, "VALID") + b
             if a is not None:
                 h = tf.maximum(h, 0.0) + a * tf.minimum(h, 0.0)  # PReLU
+        return h
+
+    def tail(x, h):
+        """Pixel shuffle + the nearest-neighbour skip"""
         h = tf.nn.depth_to_space(h, 4)
         s = tf.shape(x)
         base = tf.image.resize(x, (s[1] * 4, s[2] * 4), method="nearest")
         return h + base
 
+    def f(x):
+        return tail(x, body(x))
+
+    f.body, f.tail = body, tail
     return f
 
 

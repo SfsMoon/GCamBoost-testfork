@@ -35,6 +35,9 @@ def main():
     ap.add_argument("--in", dest="inp", type=int, default=1024, help="encoder input size")
     ap.add_argument("--out", dest="outp", type=int, default=1024, help="decoder output size")
     ap.add_argument("--color", default="0,1,0", help="marker RGB in [0,1]")
+    ap.add_argument("--roll", action="store_true",
+                    help="instead of the marker, roll the picture by a quarter down and right, so the part of the "
+                         "square that GCam cuts off (right in portrait, bottom in landscape) lands in the photo")
     a = ap.parse_args()
     S, N, M = a.size, a.inp, a.outp
     color = [float(v) for v in a.color.split(",")]
@@ -61,6 +64,11 @@ def main():
         x = tf.clip_by_value(ycc2rgb(y, c[..., 0:1], c[..., 1:2]), 0.0, 1.0)
         if M != 2 * S:
             x = tf.image.resize(x, (M, M), method="bilinear")
+        if a.roll:
+            q = M - M // 4
+            x = tf.concat([x[:, :, q:], x[:, :, :q]], 2)
+            x = tf.concat([x[:, q:], x[:, :q]], 1)
+            return {"output_0": x * (hi - lo) + lo}
         # marker: replace the corner by slicing and concatenation (a PAD-built mask crashes the
         # on-device compiler with a null dereference; a constant mask works but is a big file)
         block = tf.ones((1, 48, 48, 3)) * tf.constant(color) + 1e-20 * lo
